@@ -1,0 +1,590 @@
+/* The 3D Printing plugin's parts: the model (3D stage and side panel, the source tab), the workshop (printer card),
+ * a pin in the transcript. Elanor's tokens where they fit. */
+
+.model {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-small);
+	min-block-size: 0;
+	min-inline-size: 0;
+}
+
+.bar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-medium);
+}
+
+.tabs {
+	display: inline-flex;
+	border: 1px solid var(--semantic-color-border-default, rgba(127, 127, 127, 0.3));
+	border-radius: 8px;
+	overflow: hidden;
+}
+
+.tabs button {
+	all: unset;
+	cursor: pointer;
+	padding: 4px 12px;
+	font: var(--semantic-typography-ui-secondary);
+	color: var(--semantic-color-text-secondary);
+}
+
+.tabs button[aria-selected="true"] {
+	background: var(--semantic-color-background-fill-ghost-neutral-hover, rgba(127, 127, 127, 0.15));
+	color: var(--semantic-color-text-primary);
+}
+
+.modelBody {
+	display: flex;
+	flex: 1;
+	min-block-size: 0;
+}
+
+.modelBody[hidden] {
+	display: none;
+}
+
+.split {
+	display: flex;
+	flex: 1;
+	gap: var(--semantic-dimension-space-gap-medium);
+	min-block-size: 0;
+	min-inline-size: 0;
+}
+
+.stage {
+	position: relative;
+	flex: 1;
+	min-inline-size: 0;
+	min-block-size: 320px;
+	border-radius: 10px;
+	overflow: hidden;
+	background: radial-gradient(circle at 50% 30%, #3a4048, #1d2026);
+}
+
+.canvas {
+	position: absolute;
+	inset: 0;
+}
+
+.canvas[data-picking="true"] {
+	cursor: crosshair;
+}
+
+.labels {
+	position: absolute;
+	inset: 0;
+	pointer-events: none;
+	overflow: hidden;
+}
+
+.labels button {
+	all: unset;
+	position: absolute;
+	left: 0;
+	top: 0;
+	pointer-events: auto;
+	cursor: pointer;
+	min-inline-size: 18px;
+	padding: 1px 5px;
+	border-radius: 9px;
+	background: #ff3b6b;
+	color: white;
+	font:
+		600 11px / 16px system-ui,
+		sans-serif;
+	text-align: center;
+	box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+}
+
+.labels button[data-done="true"] {
+	background: #7a828c;
+}
+
+.stageTools {
+	position: absolute;
+	top: 8px;
+	right: 8px;
+	display: flex;
+	gap: 6px;
+	align-items: center;
+	background: rgba(20, 22, 26, 0.55);
+	border-radius: 8px;
+	padding: 4px;
+	color: white;
+}
+
+.hint {
+	position: absolute;
+	left: 50%;
+	bottom: 12px;
+	transform: translateX(-50%);
+	padding: 4px 10px;
+	border-radius: 8px;
+	background: rgba(20, 22, 26, 0.75);
+	color: white;
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.failure {
+	position: absolute;
+	left: 12px;
+	right: 12px;
+	bottom: 12px;
+	max-block-size: 40%;
+	overflow: auto;
+	padding: 8px 10px;
+	border-radius: 8px;
+	background: rgba(120, 20, 30, 0.85);
+	color: white;
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.failure pre {
+	margin: 4px 0 0;
+	white-space: pre-wrap;
+	font:
+		12px / 1.4 ui-monospace,
+		monospace;
+}
+
+.pinForm {
+	position: absolute;
+	z-index: 2;
+	inline-size: 260px;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	padding: 8px;
+	border-radius: 10px;
+	background: var(--semantic-color-background-surface, #fff);
+	color: var(--semantic-color-text-primary);
+	box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+}
+
+.pinForm textarea {
+	min-block-size: 60px;
+	resize: vertical;
+	font: var(--semantic-typography-ui-primary);
+	padding: 6px;
+	border-radius: 6px;
+	border: 1px solid var(--semantic-color-border-default, rgba(127, 127, 127, 0.4));
+	background: transparent;
+	color: inherit;
+}
+
+.side {
+	inline-size: 300px;
+	flex: none;
+	overflow-y: auto;
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-medium);
+	padding-inline-end: 2px;
+}
+
+@container (inline-size < 640px) {
+	.split {
+		flex-direction: column;
+	}
+	.side {
+		inline-size: auto;
+		overflow: visible;
+	}
+}
+
+@media (max-width: 700px) {
+	.split {
+		flex-direction: column;
+	}
+	.side {
+		inline-size: auto;
+		overflow: visible;
+	}
+	.stage {
+		min-block-size: 55vh;
+	}
+}
+
+.section {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.section h3,
+.workshop h3 {
+	margin: 0;
+	font: var(--semantic-typography-ui-primary-strong, 600 14px / 20px system-ui);
+}
+
+.sectionHead {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	min-block-size: 28px;
+}
+
+.group {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.groupName {
+	margin-block-start: 4px;
+	font: var(--semantic-typography-ui-secondary);
+	color: var(--semantic-color-text-secondary);
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+	font-size: 11px;
+}
+
+.param {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.paramHead {
+	display: flex;
+	justify-content: space-between;
+	align-items: baseline;
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.param[data-changed="true"] .paramHead span {
+	font-weight: 600;
+}
+
+.reset {
+	all: unset;
+	cursor: pointer;
+	font-size: 11px;
+	color: var(--semantic-color-text-secondary);
+}
+
+.reset:hover {
+	text-decoration: underline;
+}
+
+.slider {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+
+.slider input[type="range"] {
+	flex: 1;
+	min-inline-size: 0;
+	accent-color: #3a86ff;
+}
+
+.number {
+	inline-size: 64px;
+}
+
+.number,
+.text,
+.param select {
+	font: var(--semantic-typography-ui-secondary);
+	padding: 3px 6px;
+	border-radius: 6px;
+	border: 1px solid var(--semantic-color-border-default, rgba(127, 127, 127, 0.4));
+	background: transparent;
+	color: inherit;
+	min-inline-size: 0;
+}
+
+.text {
+	flex: 1;
+}
+
+.param select option {
+	color: initial;
+}
+
+.toggle {
+	display: inline-flex;
+	gap: 6px;
+	align-items: center;
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.colorRow {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+
+.colorRow input[type="color"] {
+	inline-size: 36px;
+	block-size: 26px;
+	padding: 0;
+	border: none;
+	background: none;
+}
+
+.row {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex-wrap: wrap;
+}
+
+.muted {
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.bad {
+	color: var(--semantic-color-text-negative, #d33);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.stale {
+	opacity: 0.6;
+}
+
+.sliceHead {
+	font-weight: 600;
+}
+
+.filaments,
+.pins,
+.notes,
+.trays,
+.found {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.filaments li,
+.trays li,
+.found li {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+
+.swatch,
+.traySwatch,
+.pinDot {
+	inline-size: 14px;
+	block-size: 14px;
+	border-radius: 50%;
+	flex: none;
+	border: 1px solid rgba(127, 127, 127, 0.5);
+}
+
+.traySwatch[data-empty="true"] {
+	border-style: dashed;
+}
+
+.grams {
+	margin-inline-start: auto;
+	color: var(--semantic-color-text-secondary);
+}
+
+.pins li {
+	display: flex;
+	gap: 8px;
+	align-items: flex-start;
+}
+
+.pins li[data-done="true"] .pinText {
+	text-decoration: line-through;
+	opacity: 0.6;
+}
+
+.pinNumber {
+	flex: none;
+	min-inline-size: 18px;
+	block-size: 18px;
+	border-radius: 9px;
+	background: #ff3b6b;
+	color: white;
+	font:
+		600 11px / 18px system-ui,
+		sans-serif;
+	text-align: center;
+}
+
+.pins li[data-done="true"] .pinNumber {
+	background: #7a828c;
+}
+
+.pinText {
+	flex: 1;
+	min-inline-size: 0;
+	overflow-wrap: anywhere;
+}
+
+.pinActions {
+	display: flex;
+	align-items: center;
+}
+
+.presets {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
+.preset {
+	display: inline-flex;
+	border: 1px solid var(--semantic-color-border-default, rgba(127, 127, 127, 0.4));
+	border-radius: 12px;
+	overflow: hidden;
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.preset button {
+	all: unset;
+	cursor: pointer;
+	padding: 2px 8px;
+}
+
+.preset button + button {
+	padding: 2px 6px;
+	color: var(--semantic-color-text-secondary);
+}
+
+.preset button:hover {
+	background: var(--semantic-color-background-fill-ghost-neutral-hover, rgba(127, 127, 127, 0.15));
+}
+
+.notes li {
+	overflow-wrap: anywhere;
+}
+
+.source {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	gap: 8px;
+	min-block-size: 0;
+}
+
+.editor {
+	flex: 1;
+	min-block-size: 0;
+	overflow: auto;
+	border: 1px solid var(--semantic-color-border-default, rgba(127, 127, 127, 0.3));
+	border-radius: 8px;
+	font-family: ui-monospace, monospace;
+}
+
+/* the workshop */
+
+.workshop {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-large, 16px);
+	max-inline-size: 640px;
+}
+
+.workshop h2 {
+	margin: 0;
+	font: var(--semantic-typography-heading-small, 600 18px / 24px system-ui);
+}
+
+.printerHead {
+	display: flex;
+	justify-content: space-between;
+	align-items: flex-start;
+	gap: 12px;
+}
+
+.link[data-link="online"] {
+	color: #2e9e5b;
+}
+
+.link[data-link="offline"] {
+	color: var(--semantic-color-text-negative, #d33);
+}
+
+.job {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.jobHead {
+	display: flex;
+	gap: 8px;
+	align-items: baseline;
+	flex-wrap: wrap;
+}
+
+.progress {
+	block-size: 8px;
+	border-radius: 4px;
+	background: rgba(127, 127, 127, 0.25);
+	overflow: hidden;
+}
+
+.progress div {
+	block-size: 100%;
+	background: #3a86ff;
+	transition: width 0.5s;
+}
+
+.temps {
+	display: flex;
+	gap: 20px;
+}
+
+.temp {
+	display: flex;
+	gap: 4px;
+	align-items: baseline;
+}
+
+.traySlot {
+	inline-size: 32px;
+	color: var(--semantic-color-text-secondary);
+}
+
+.setup {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 12px;
+	border-radius: 10px;
+	border: 1px solid var(--semantic-color-border-default, rgba(127, 127, 127, 0.3));
+}
+
+.found li {
+	justify-content: space-between;
+}
+
+.field {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	font: var(--semantic-typography-ui-secondary);
+}
+
+/* a pin in the transcript */
+
+.pinSent {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+
+.pinSentFrom {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}

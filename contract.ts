@@ -1,0 +1,379 @@
+// The 3D Printing plugin's kinds. Data only: every facet imports it.
+//
+// - The workshop (`mitsuhiko.printing.workshop`, "3D Printing"): one per project. The printer this Pi talks to (a Bambu
+//   Lab printer on the local network, found by its broadcast, its access code read from Bambu Studio's settings) and its
+//   live status: job, progress, temperatures, the filaments loaded in its slots.
+// - The model (`mitsuhiko.printing.model`, "3D Model"): one per thing being made, usually in the session about it. Its
+//   OpenSCAD source (a text people and agents edit at once), its parameters (OpenSCAD's customizer comments) and their
+//   values (shared live: whoever moves a slider moves it for everyone), the render the server makes of them (a 3D
+//   preview split by color, a Bambu Studio project), pins people put on the model for the agent, saved presets, and the
+//   last slice.
+
+import {
+	agentTool,
+	arr,
+	bool,
+	Caller,
+	EpochMs,
+	editor,
+	type IdOf,
+	int,
+	type JsonValue,
+	map,
+	method,
+	nul,
+	num,
+	obj,
+	oneOf,
+	opt,
+	participant,
+	type Schema,
+	type Static,
+	str,
+	TextReplacement,
+	unknown,
+	viewer,
+} from "@earendil-works/p4/v1";
+import { messages } from "./messages.ts";
+import { printingPlugin } from "./plugin.ts";
+
+export { messages } from "./messages.ts";
+
+// ---------------------------------------------------------------- the printer
+
+/** A filament slot of the printer: where it is, what is loaded, how much is left. */
+export const Tray = obj({
+	/** The slot as people name it: `A1`…`A9` for the AMS, `Ext` for the external spool. */
+	slot: str(),
+	/** `#RRGGBB`, `""` when the slot is empty. */
+	color: str(),
+	/** `PLA`, `PETG`, … */
+	material: str(),
+	/** The material's brand line (`PLA Matte`). */
+	name: str(),
+	/** Bambu's filament id (`GFA01`): the slicer's profile for it. */
+	profile: str(),
+	/** Percent left, -1 unknown. */
+	remain: int(),
+});
+export type Tray = Static<typeof Tray>;
+
+/** The printer's live status, as its local MQTT reports it. */
+export const PrinterStatus = obj({
+	/** `offline`: no connection (yet), `connecting`, or `online`. */
+	link: oneOf("offline", "connecting", "online"),
+	/** Why it is offline, when it is. */
+	problem: str(),
+	/** `IDLE`, `PREPARE`, `RUNNING`, `PAUSE`, `FINISH`, `FAILED`, `""` unknown. */
+	state: str(),
+	job: str(),
+	percent: int(),
+	layer: int(),
+	layers: int(),
+	/** Minutes left. */
+	remaining: int(),
+	nozzle: num(),
+	nozzleTarget: num(),
+	bed: num(),
+	bedTarget: num(),
+	chamber: num(),
+	trays: arr(Tray),
+	/** Error codes the printer reports (HMS), as text. */
+	alerts: arr(str()),
+	updatedAt: EpochMs,
+});
+export type PrinterStatus = Static<typeof PrinterStatus>;
+
+/** The printer this Pi talks to, as everyone may see it (never its access code). */
+export const PrinterConfig = obj({
+	host: str(),
+	serial: str(),
+	name: str(),
+	model: str(),
+	/** Where the access code comes from: Bambu Studio's settings, typed in, or none found. */
+	code: oneOf("studio", "typed", "none"),
+});
+export type PrinterConfig = Static<typeof PrinterConfig>;
+
+/** A printer found on the network by its broadcast. */
+export const FoundPrinter = obj({ host: str(), serial: str(), name: str(), model: str(), studioCode: bool() });
+export type FoundPrinter = Static<typeof FoundPrinter>;
+
+/** A workshop's one view. */
+export const WorkshopView = printingPlugin.view("workshop");
+
+/** The workshop: the printer and its live status. Read sees them; Edit (Admin) sets the printer up. */
+export const WorkshopKind = printingPlugin.thing("workshop", {
+	version: 1,
+	make: { atLeast: editor },
+	state: {
+		printer: PrinterConfig,
+		status: PrinterStatus,
+	},
+	methods: {
+		/** Listens for printers on the network for a few seconds. */
+		discover: method(obj({}), arr(FoundPrinter)),
+		/** Sets the printer: its address and serial, and an access code (empty: Bambu Studio's). */
+		configure: method(
+			obj({ host: str({ min: 1, max: 200 }), serial: str({ min: 1, max: 64 }), accessCode: opt(str({ max: 64 })) }),
+		),
+		/** Asks the printer for its whole status now. */
+		refresh: method(),
+	},
+	ticks: {
+		read: { label: messages.message("tickRead"), gives: ["printer", "status", "refresh"], atLeast: viewer },
+		edit: { label: messages.message("tickSetUp"), gives: ["read", "discover", "configure"], atLeast: editor },
+	},
+});
+export type WorkshopId = IdOf<typeof WorkshopKind>;
+export const WorkshopId = str<WorkshopId>();
+
+// ---------------------------------------------------------------- the model
+
+/** The model's OpenSCAD source: a text people and agents edit at once. */
+export const ModelSource = printingPlugin.text("source");
+
+/** One option of a choice parameter. */
+export const ParamOption = obj({ name: str(), value: unknown() as Schema<JsonValue> });
+
+/** A parameter, as OpenSCAD's customizer declares it in the source's comments. */
+export const ParamDef = obj({
+	name: str(),
+	caption: opt(str()),
+	group: opt(str()),
+	type: str(),
+	initial: unknown() as Schema<JsonValue>,
+	min: opt(num()),
+	max: opt(num()),
+	step: opt(num()),
+	options: opt(arr(ParamOption)),
+});
+export type ParamDef = Static<typeof ParamDef>;
+
+/** Parameter values by name: what differs from the source's initial values. */
+export const ParamValues = map(unknown() as Schema<JsonValue>);
+export type ParamValues = Static<typeof ParamValues>;
+
+/** One color of a render: its filament (1-based), how many triangles and how much surface. */
+export const PaletteEntry = obj({ name: str(), color: str(), filament: int(), triangles: int(), area: num() });
+export type PaletteEntry = Static<typeof PaletteEntry>;
+
+/** The newest render: what it was made from, how it went, and what it made. */
+export const RenderInfo = obj({
+	/** One more for every render that finished (made a preview or failed). */
+	revision: int({ min: 0 }),
+	status: oneOf("none", "rendering", "ok", "failed"),
+	error: str(),
+	/** Size in mm (x, y, z). */
+	size: arr(num()),
+	fits: bool(),
+	palette: arr(PaletteEntry),
+	triangles: int(),
+	warnings: arr(str()),
+	echo: arr(str()),
+	/** How many chunks `preview` answers. */
+	chunks: int({ min: 0 }),
+	at: EpochMs,
+	took: int({ min: 0 }),
+});
+export type RenderInfo = Static<typeof RenderInfo>;
+
+/** What a slice used of one filament. */
+export const SliceFilament = obj({
+	filament: int(),
+	color: str(),
+	profile: str(),
+	/** The printer's slot whose loaded filament matched, `""` none. */
+	slot: str(),
+	material: str(),
+	grams: num(),
+	meters: num(),
+});
+export type SliceFilament = Static<typeof SliceFilament>;
+
+/** The newest slice. */
+export const SliceInfo = obj({
+	status: oneOf("none", "slicing", "ok", "failed", "stale"),
+	error: str(),
+	/** The render revision it sliced. */
+	revision: int({ min: 0 }),
+	time: str(),
+	layers: int(),
+	grams: num(),
+	filaments: arr(SliceFilament),
+	warnings: arr(str()),
+	at: EpochMs,
+});
+export type SliceInfo = Static<typeof SliceInfo>;
+
+/** A pin: a note someone put on a point of the model, for the others and the agent. */
+export const Pin = obj({
+	id: str(),
+	/** The point on the model (preview coordinates: mm, centered in x and y, standing on z = 0). */
+	at: arr(num(), { min: 3, max: 3 }),
+	/** The color of the surface it is on. */
+	color: str(),
+	text: str({ max: 2000 }),
+	by: Caller,
+	name: str(),
+	when: EpochMs,
+	done: bool(),
+});
+export type Pin = Static<typeof Pin>;
+
+/** Saved parameter values by preset name. */
+export const Presets = map(ParamValues);
+
+/** What a model is made from (`make`'s input). */
+export const ModelInput = obj({
+	/** OpenSCAD source; none: a small starter. */
+	source: opt(str({ max: 1_000_000 })),
+});
+
+/** The model's files on This device (for the agents: they may put meshes there that the source `import()`s). */
+export const ModelFiles = obj({
+	folder: str(),
+	scad: str(),
+	project: str(),
+	sliced: str(),
+});
+
+/** A picture of the render as PNG, base64. */
+export const Picture = obj({ data: str(), mimeType: str() });
+
+/** A model's one view. */
+export const ModelView = printingPlugin.view("model");
+
+/** The longest preview chunk, in characters (the link carries a message of at most 1 MiB). */
+export const PREVIEW_CHUNK = 512 * 1024;
+
+/**
+ * A 3D model. Read sees it all; Tune (Participant) moves the parameters, saves presets, puts pins and slices; Code
+ * (Editor) edits the source and renders; Studio (Editor) opens the project in Bambu Studio on the Pi's computer.
+ */
+export const ModelKind = printingPlugin.thing("model", {
+	version: 1,
+	make: { atLeast: editor },
+	state: {
+		...ModelSource.state,
+		params: arr(ParamDef),
+		values: ParamValues,
+		render: RenderInfo,
+		slice: SliceInfo,
+		pins: arr(Pin),
+		presets: Presets,
+	},
+	methods: {
+		...ModelSource.methods,
+		/** Chunk `index` of the newest preview (`render.chunks` of them), with the revision it belongs to. */
+		preview: method(obj({ index: int({ min: 0 }) }), obj({ revision: int(), data: str() })),
+		/** Sets parameter values (`null` resets one to its initial value), then renders. */
+		setValues: method(obj({ values: ParamValues, reset: opt(bool()) })),
+		/** Saves the current values as preset `name`, or loads it (`load: true`), or deletes it (`remove: true`). */
+		preset: method(obj({ name: str({ min: 1, max: 100 }), load: opt(bool()), remove: opt(bool()) })),
+		/** Puts a pin on the model; answers its id. */
+		pin: method(
+			obj({ at: arr(num(), { min: 3, max: 3 }), color: str({ max: 16 }), text: str({ min: 1, max: 2000 }) }),
+			str(),
+		),
+		/** Marks a pin done (or not), or removes it. */
+		pinDone: method(obj({ id: str(), done: bool(), remove: opt(bool()) })),
+		/** Slices the newest render with the printer's profiles and loaded filaments. */
+		sliceNow: method(obj({}), SliceInfo),
+		/** Renders the source with the current values now; answers the render. */
+		renderNow: method(obj({}), RenderInfo),
+		/** Replaces exact text in the source (an agent's edit), then renders. */
+		replace: method(obj({ edits: arr(TextReplacement, { min: 1 }) }), RenderInfo),
+		/** Writes the source whole, then renders. */
+		writeSource: method(obj({ source: str({ max: 1_000_000 }) }), RenderInfo),
+		/** Reads the source whole. */
+		readSource: method(obj({}), str()),
+		/** Imports a mesh file (STL or 3MF) on This device into the model's folder and makes the source show it. */
+		importFile: method(obj({ path: str({ min: 1, max: 4096 }) }), RenderInfo),
+		/** A picture of the render from one side. */
+		picture: method(obj({ view: opt(oneOf("iso", "front", "back", "left", "right", "top", "bottom")) }), Picture),
+		/** The model's files on This device. */
+		files: method(obj({}), ModelFiles),
+		/** Opens the project (sliced when it is current, else the render's) in Bambu Studio on the Pi's computer. */
+		openInStudio: method(obj({}), nul()),
+	},
+	events: { ...ModelSource.events },
+	ticks: {
+		read: {
+			label: messages.message("tickRead"),
+			gives: [
+				...ModelSource.reads,
+				"params",
+				"values",
+				"render",
+				"slice",
+				"pins",
+				"presets",
+				"preview",
+				"readSource",
+			],
+			atLeast: viewer,
+		},
+		tune: {
+			label: messages.message("tickTune"),
+			gives: ["read", "setValues", "preset", "pin", "pinDone", "sliceNow"],
+			atLeast: participant,
+		},
+		code: {
+			label: messages.message("tickCode"),
+			gives: ["tune", ...ModelSource.writes, "renderNow", "replace", "writeSource", "openInStudio"],
+			atLeast: editor,
+		},
+		agent: {
+			label: messages.message("tickAgent"),
+			for: "agents",
+			gives: ["code", "importFile", "picture", "files"],
+			atLeast: editor,
+		},
+	},
+	input: ModelInput,
+});
+export type ModelId = IdOf<typeof ModelKind>;
+export const ModelId = str<ModelId>();
+
+/** The installed names of the tools whose calls get cards. */
+export const MODEL_MAKE_TOOL = agentTool(ModelKind.name, "make");
+export const MODEL_LOOK_TOOL = agentTool(ModelKind.name, "look");
+export const MODEL_SLICE_TOOL = agentTool(ModelKind.name, "slice");
+
+/** A pin as it reaches the session's agent: the model, its name then, and the pin. A changed shape is a new kind. */
+export type PinSentData = {
+	readonly model: ModelId;
+	readonly name: string;
+	readonly id: string;
+	readonly text: string;
+	readonly at: number[];
+	readonly color: string;
+};
+
+/** A pin in a session's transcript: a person's note on a point of a model, for the agent. */
+export const PinSent = printingPlugin.entry<PinSentData>("pin");
+
+/** The starter source of a new model. */
+export const STARTER_SOURCE = `// A new model. Parameters below show up as sliders; color() picks the filament.
+/* [Size] */
+// Width in mm
+width = 40; // [10:1:150]
+// Depth in mm
+depth = 30; // [10:1:150]
+// Height in mm
+height = 12; // [2:0.5:80]
+// Corner radius
+radius = 4; // [0:0.5:20]
+
+/* [Colors] */
+body_color = "#3A86FF"; // color
+
+/* [Hidden] */
+$fn = 64;
+
+color(body_color)
+  linear_extrude(height)
+    offset(r = radius) offset(delta = -radius)
+      square([width, depth], center = true);
+`;

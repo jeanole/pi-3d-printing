@@ -1,0 +1,719 @@
+// A model's view: the live 3D view on the build plate (pins on it), and beside it the parameters (shared: a slider
+// moved here moves for everyone), presets, the slice and the pins; a Source tab with the OpenSCAD text everyone edits
+// at once. The preview is fetched in chunks after each render.
+
+import { Button, IconButton, Text } from "@earendil-works/elanor-react";
+import {
+	CloseIcon,
+	ErrorLine,
+	RefreshIcon,
+	TextEditor,
+	type ThingViewProps,
+	useAction,
+	useCollabText,
+	useErrorText,
+	useMessages,
+} from "@earendil-works/p4/v1/web";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { ModelKind, ParamDef, Pin } from "./contract.ts";
+import { ModelSource } from "./contract.ts";
+import { messages } from "./messages.ts";
+import styles from "./printing.module.css";
+import { ModelViewer, type Picked, type Preview } from "./viewer.ts";
+
+export const MODEL_READ = ["params", "values", "render", "slice", "pins", "presets"] as const;
+
+type Props = ThingViewProps<typeof ModelKind, typeof MODEL_READ>;
+
+export function ModelScreen(props: Props) {
+	const { t } = useMessages(messages);
+	const [tab, setTab] = useState<"model" | "source">("model");
+	const { render } = props.held.data;
+	return (
+		<div className={styles.model}>
+			<div className={styles.bar}>
+				<div className={styles.tabs} role="tablist">
+					<button type="button" role="tab" aria-selected={tab === "model"} onClick={() => setTab("model")}>
+						{t("model")}
+					</button>
+					<button type="button" role="tab" aria-selected={tab === "source"} onClick={() => setTab("source")}>
+						{t("code")}
+					</button>
+				</div>
+				<RenderStatus render={render} />
+			</div>
+			<div className={styles.modelBody} hidden={tab !== "model"}>
+				<ModelPane {...props} />
+			</div>
+			{tab === "source" ? <SourcePane {...props} /> : null}
+		</div>
+	);
+}
+
+function RenderStatus({ render }: { readonly render: Props["held"]["data"]["render"] }) {
+	const { t } = useMessages(messages);
+	if (render.status === "none") return <Text className={styles.muted}>{t("notRendered")}</Text>;
+	if (render.status === "rendering") return <Text className={styles.muted}>{t("rendering")}</Text>;
+	if (render.status === "failed") return <Text className={styles.bad}>{t("renderFailed")}</Text>;
+	const [x = 0, y = 0, z = 0] = render.size.map((n) => Math.round(n * 10) / 10);
+	return (
+		<Text className={styles.muted}>
+			{t("size", x, y, z)} · {t("colors", render.palette.length)}
+			{render.fits ? "" : ` · ${t("tooBig")}`}
+		</Text>
+	);
+}
+
+/** The 3D view and the side panel. */
+function ModelPane({ held }: Props) {
+	const { t } = useMessages(messages);
+	const { render, pins } = held.data;
+	const host = useRef<HTMLDivElement>(null);
+	const labels = useRef<HTMLDivElement>(null);
+	const viewer = useRef<ModelViewer | undefined>(undefined);
+	const fetcher = useAction(held);
+	const [picking, setPicking] = useState(false);
+	const [picked, setPicked] = useState<Picked | undefined>(undefined);
+	const [shownRevision, setShownRevision] = useState(-1);
+
+	useEffect(() => {
+		if (host.current === null || labels.current === null) return;
+		const made = new ModelViewer(host.current, labels.current);
+		viewer.current = made;
+		return () => {
+			made.dispose();
+			viewer.current = undefined;
+		};
+	}, []);
+
+	useEffect(() => {
+		const v = viewer.current;
+		if (v === undefined) return;
+		v.picking = picking;
+		v.onPick = (one) => setPicked(one);
+	}, [picking]);
+
+	// The newest preview, after each render that made one.
+	const read = held.can.read;
+	useEffect(() => {
+		if (read === undefined || render.chunks === 0 || render.revision === shownRevision) return;
+		let stale = false;
+		void fetcher.overlap(async (ctx) => {
+			let data = "";
+			let revision = -1;
+			for (let index = 0; index < render.chunks; index++) {
+				const chunk = await read.preview({ index }, ctx);
+				if (revision !== -1 && chunk.revision !== revision) return;
+				revision = chunk.revision;
+				data += chunk.data;
+			}
+			if (stale) return;
+			viewer.current?.setPreview(JSON.parse(data) as Preview);
+			setShownRevision(revision);
+		});
+		return () => {
+			stale = true;
+		};
+	}, [read, render.chunks, render.revision, shownRevision, fetcher]);
+
+	const numbered = useMemo(() => pins.map((pin, index) => ({ pin, label: String(index + 1) })), [pins]);
+	// Pins scale with the model: drawn again once a preview is shown.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `shownRevision` redraws them at the new model's size.
+	useEffect(() => {
+		viewer.current?.setPins(numbered.map(({ pin, label }) => ({ id: pin.id, at: pin.at, label, done: pin.done })));
+	}, [numbered, shownRevision]);
+
+	return (
+		<div className={styles.split}>
+			<div className={styles.stage}>
+				<div className={styles.canvas} ref={host} data-picking={picking ? "true" : "false"} />
+				<div className={styles.labels} ref={labels} />
+				<div className={styles.stageTools}>
+					{held.can.tune !== undefined ? (
+						<Button
+							density="compact"
+							hierarchy={picking ? "primary" : "secondary"}
+							onClick={() => {
+								setPicking(!picking);
+								setPicked(undefined);
+							}}
+						>
+							{t("pinMode")}
+						</Button>
+					) : null}
+					<IconButton aria-label={t("resetView")} onClick={() => viewer.current?.resetView()}>
+						<RefreshIcon />
+					</IconButton>
+				</div>
+				{picking && picked === undefined ? <div className={styles.hint}>{t("pinHint")}</div> : null}
+				{picked !== undefined ? (
+					<PinForm
+						held={held}
+						picked={picked}
+						onDone={() => {
+							setPicked(undefined);
+							setPicking(false);
+						}}
+					/>
+				) : null}
+				{render.status === "failed" ? (
+					<div className={styles.failure}>
+						<strong>{t("renderFailed")}</strong>
+						<pre>{render.error}</pre>
+					</div>
+				) : null}
+			</div>
+			<aside className={styles.side}>
+				<Parameters held={held} />
+				<Slice held={held} />
+				<Pins held={held} numbered={numbered} />
+				<Presets held={held} />
+				<Notes held={held} />
+			</aside>
+		</div>
+	);
+}
+
+function PinForm({
+	held,
+	picked,
+	onDone,
+}: {
+	readonly held: Props["held"];
+	readonly picked: Picked;
+	readonly onDone: () => void;
+}) {
+	const { t } = useMessages(messages);
+	const [text, setText] = useState("");
+	const action = useAction(held);
+	const tune = held.can.tune;
+	const send = () => {
+		if (tune === undefined || text.trim() === "") return;
+		void action.run(async (ctx) => {
+			await tune.pin({ at: [...picked.at], color: picked.color, text: text.trim() }, ctx);
+			onDone();
+		});
+	};
+	return (
+		<div className={styles.pinForm} style={{ left: Math.max(8, picked.x - 120), top: picked.y + 12 }}>
+			<textarea
+				// biome-ignore lint/a11y/noAutofocus: the form opens on a click to write in it
+				autoFocus
+				placeholder={t("pinText")}
+				value={text}
+				onChange={(event) => setText(event.target.value)}
+				onKeyDown={(event) => {
+					if (event.key === "Enter" && !event.shiftKey) {
+						event.preventDefault();
+						send();
+					}
+					if (event.key === "Escape") onDone();
+				}}
+			/>
+			<div className={styles.row}>
+				<Button density="compact" hierarchy="tertiary" onClick={onDone}>
+					{t("cancel")}
+				</Button>
+				<Button density="compact" pending={action.pending} disabled={text.trim() === ""} onClick={send}>
+					{t("pinSend")}
+				</Button>
+			</div>
+			<ErrorLine text={action.error} />
+		</div>
+	);
+}
+
+/** The value a parameter shows: its set value, else its initial one. */
+function shownValue(def: ParamDef, values: Readonly<Record<string, unknown>>): unknown {
+	return Object.hasOwn(values, def.name) ? values[def.name] : def.initial;
+}
+
+function Parameters({ held }: { readonly held: Props["held"] }) {
+	const { t } = useMessages(messages);
+	const { params, values } = held.data;
+	const tune = held.can.tune;
+	const action = useAction(held);
+	const set = (name: string, value: unknown) => {
+		if (tune === undefined) return;
+		void action.overlap((ctx) => tune.setValues({ values: { [name]: value as never } }, ctx));
+	};
+	const groups = useMemo(() => {
+		const out = new Map<string, ParamDef[]>();
+		for (const def of params) {
+			const group = def.group ?? "";
+			out.set(group, [...(out.get(group) ?? []), def]);
+		}
+		return [...out.entries()];
+	}, [params]);
+	return (
+		<section className={styles.section}>
+			<div className={styles.sectionHead}>
+				<h3>{t("parameters")}</h3>
+				{tune !== undefined && Object.keys(values).length > 0 ? (
+					<Button
+						density="compact"
+						hierarchy="tertiary"
+						onClick={() => void action.overlap((ctx) => tune.setValues({ values: {}, reset: true }, ctx))}
+					>
+						{t("resetAll")}
+					</Button>
+				) : null}
+			</div>
+			{params.length === 0 ? <Text className={styles.muted}>{t("noParameters")}</Text> : null}
+			{groups.map(([group, defs]) => (
+				<div key={group} className={styles.group}>
+					{group !== "" && groups.length > 1 ? <div className={styles.groupName}>{group}</div> : null}
+					{defs.map((def) => (
+						<Param
+							key={def.name}
+							def={def}
+							value={shownValue(def, values)}
+							changed={Object.hasOwn(values, def.name)}
+							disabled={tune === undefined}
+							onSet={(value) => set(def.name, value)}
+							onReset={() => set(def.name, null)}
+						/>
+					))}
+				</div>
+			))}
+			<ErrorLine text={action.error} />
+		</section>
+	);
+}
+
+const COLOR = /^#[0-9a-fA-F]{6}$/;
+
+function Param({
+	def,
+	value,
+	changed,
+	disabled,
+	onSet,
+	onReset,
+}: {
+	readonly def: ParamDef;
+	readonly value: unknown;
+	readonly changed: boolean;
+	readonly disabled: boolean;
+	readonly onSet: (value: unknown) => void;
+	readonly onReset: () => void;
+}) {
+	const { t } = useMessages(messages);
+	const label = def.caption ?? def.name.replaceAll("_", " ");
+	const [draft, setDraft] = useState<unknown>(undefined);
+	// A value from elsewhere (another person, the agent) replaces what this one was dragging only once it lets go.
+	const shown = draft ?? value;
+	let control: React.ReactNode;
+	if (def.options !== undefined && def.options.length > 0) {
+		const options = def.options;
+		control = (
+			<select
+				disabled={disabled}
+				value={String(options.findIndex((o) => o.value === shown))}
+				onChange={(event) => onSet(options[Number(event.target.value)]?.value)}
+			>
+				{options.map((o, i) => (
+					<option key={String(i)} value={String(i)}>
+						{o.name}
+					</option>
+				))}
+			</select>
+		);
+	} else if (def.type === "boolean") {
+		control = (
+			<label className={styles.toggle}>
+				<input
+					type="checkbox"
+					disabled={disabled}
+					checked={shown === true}
+					onChange={(event) => onSet(event.target.checked)}
+				/>
+				<span>{shown === true ? t("on") : t("off")}</span>
+			</label>
+		);
+	} else if (def.type === "number" && def.min !== undefined && def.max !== undefined) {
+		const commit = () => {
+			if (draft !== undefined) {
+				onSet(draft);
+				setDraft(undefined);
+			}
+		};
+		control = (
+			<div className={styles.slider}>
+				<input
+					type="range"
+					disabled={disabled}
+					min={def.min}
+					max={def.max}
+					step={def.step ?? "any"}
+					value={Number(shown)}
+					onChange={(event) => setDraft(Number(event.target.value))}
+					onPointerUp={commit}
+					onKeyUp={commit}
+					onBlur={commit}
+				/>
+				<NumberBox value={Number(shown)} step={def.step} disabled={disabled} onSet={onSet} />
+			</div>
+		);
+	} else if (def.type === "number") {
+		control = <NumberBox value={Number(shown)} step={def.step} disabled={disabled} onSet={onSet} />;
+	} else if (typeof shown === "string" && (COLOR.test(shown) || COLOR.test(String(def.initial)))) {
+		control = (
+			<div className={styles.colorRow}>
+				<input
+					type="color"
+					disabled={disabled}
+					value={shown}
+					onChange={(event) => setDraft(event.target.value)}
+					onBlur={() => {
+						if (draft !== undefined) {
+							onSet(draft);
+							setDraft(undefined);
+						}
+					}}
+				/>
+				<code>{shown}</code>
+				{draft !== undefined ? (
+					<Button
+						density="compact"
+						onClick={() => {
+							onSet(draft);
+							setDraft(undefined);
+						}}
+					>
+						OK
+					</Button>
+				) : null}
+			</div>
+		);
+	} else if (Array.isArray(def.initial)) {
+		control = (
+			<TextBox
+				value={JSON.stringify(shown)}
+				disabled={disabled}
+				onSet={(text) => {
+					try {
+						onSet(JSON.parse(text));
+					} catch {}
+				}}
+			/>
+		);
+	} else {
+		control = <TextBox value={String(shown ?? "")} disabled={disabled} onSet={onSet} />;
+	}
+	return (
+		<div className={styles.param} data-changed={changed ? "true" : "false"}>
+			<div className={styles.paramHead}>
+				<span title={def.name}>{label}</span>
+				{changed && !disabled ? (
+					<button type="button" className={styles.reset} onClick={onReset} title={t("reset")}>
+						{t("reset")}
+					</button>
+				) : null}
+			</div>
+			{control}
+		</div>
+	);
+}
+
+function NumberBox({
+	value,
+	step,
+	disabled,
+	onSet,
+}: {
+	readonly value: number;
+	readonly step: number | undefined;
+	readonly disabled: boolean;
+	readonly onSet: (value: unknown) => void;
+}) {
+	const [text, setText] = useState<string | undefined>(undefined);
+	const commit = () => {
+		if (text === undefined) return;
+		const n = Number(text);
+		if (text.trim() !== "" && Number.isFinite(n)) onSet(n);
+		setText(undefined);
+	};
+	return (
+		<input
+			className={styles.number}
+			type="number"
+			disabled={disabled}
+			step={step ?? "any"}
+			value={text ?? String(Math.round(value * 1000) / 1000)}
+			onChange={(event) => setText(event.target.value)}
+			onBlur={commit}
+			onKeyDown={(event) => {
+				if (event.key === "Enter") commit();
+			}}
+		/>
+	);
+}
+
+function TextBox({
+	value,
+	disabled,
+	onSet,
+}: {
+	readonly value: string;
+	readonly disabled: boolean;
+	readonly onSet: (value: string) => void;
+}) {
+	const [text, setText] = useState<string | undefined>(undefined);
+	const commit = () => {
+		if (text !== undefined && text !== value) onSet(text);
+		setText(undefined);
+	};
+	return (
+		<input
+			className={styles.text}
+			type="text"
+			disabled={disabled}
+			value={text ?? value}
+			onChange={(event) => setText(event.target.value)}
+			onBlur={commit}
+			onKeyDown={(event) => {
+				if (event.key === "Enter") commit();
+			}}
+		/>
+	);
+}
+
+function Slice({ held }: { readonly held: Props["held"] }) {
+	const { t } = useMessages(messages);
+	const { slice, render } = held.data;
+	const tune = held.can.tune;
+	const code = held.can.code;
+	const action = useAction(held);
+	const studio = useAction(held);
+	const stale = slice.status === "stale" || (slice.status === "ok" && slice.revision !== render.revision);
+	return (
+		<section className={styles.section}>
+			<div className={styles.sectionHead}>
+				<h3>{t("slice")}</h3>
+				<div className={styles.row}>
+					{tune !== undefined ? (
+						<Button
+							density="compact"
+							pending={action.pending || slice.status === "slicing"}
+							disabled={render.status !== "ok"}
+							onClick={() => void action.run((ctx) => tune.sliceNow({}, ctx))}
+						>
+							{t("slice")}
+						</Button>
+					) : null}
+					{code !== undefined ? (
+						<Button
+							density="compact"
+							hierarchy="secondary"
+							pending={studio.pending}
+							disabled={render.status !== "ok"}
+							onClick={() => void studio.run((ctx) => code.openInStudio({}, ctx))}
+						>
+							{t("openInStudio")}
+						</Button>
+					) : null}
+				</div>
+			</div>
+			{slice.status === "slicing" ? <Text className={styles.muted}>{t("slicing")}</Text> : null}
+			{slice.status === "failed" ? (
+				<Text className={styles.bad}>{`${t("sliceFailed")}: ${slice.error}`}</Text>
+			) : null}
+			{(slice.status === "ok" || slice.status === "stale") && slice.time !== "" ? (
+				<div className={stale ? styles.stale : undefined}>
+					<div className={styles.sliceHead}>{t("sliceResult", slice.time, Math.round(slice.grams))}</div>
+					{stale ? <Text className={styles.muted}>{t("sliceStale")}</Text> : null}
+					<ul className={styles.filaments}>
+						{slice.filaments.map((f) => (
+							<li key={String(f.filament)}>
+								<span className={styles.swatch} style={{ background: f.color }} />
+								<span>{f.slot !== "" ? `${f.slot} · ${f.material}` : f.profile.replace(" @BBL H3C", "")}</span>
+								<span className={styles.grams}>{`${Math.round(f.grams * 10) / 10} g`}</span>
+							</li>
+						))}
+					</ul>
+				</div>
+			) : null}
+			<ErrorLine text={action.error ?? studio.error} />
+		</section>
+	);
+}
+
+function Pins({
+	held,
+	numbered,
+}: {
+	readonly held: Props["held"];
+	readonly numbered: readonly { readonly pin: Pin; readonly label: string }[];
+}) {
+	const { t } = useMessages(messages);
+	const tune = held.can.tune;
+	const action = useAction(held);
+	if (numbered.length === 0) return null;
+	return (
+		<section className={styles.section}>
+			<div className={styles.sectionHead}>
+				<h3>{t("pins")}</h3>
+			</div>
+			<ul className={styles.pins}>
+				{numbered.map(({ pin, label }) => (
+					<li key={pin.id} data-done={pin.done ? "true" : "false"}>
+						<span className={styles.pinNumber}>{label}</span>
+						<div className={styles.pinText}>
+							<div>{pin.text}</div>
+							<div className={styles.muted}>{pin.name}</div>
+						</div>
+						{tune !== undefined ? (
+							<div className={styles.pinActions}>
+								<Button
+									density="compact"
+									hierarchy="tertiary"
+									onClick={() =>
+										void action.overlap((ctx) => tune.pinDone({ id: pin.id, done: !pin.done }, ctx))
+									}
+								>
+									{pin.done ? t("reopen") : t("done")}
+								</Button>
+								<IconButton
+									aria-label={t("remove")}
+									onClick={() =>
+										void action.overlap((ctx) =>
+											tune.pinDone({ id: pin.id, done: pin.done, remove: true }, ctx),
+										)
+									}
+								>
+									<CloseIcon />
+								</IconButton>
+							</div>
+						) : null}
+					</li>
+				))}
+			</ul>
+			<ErrorLine text={action.error} />
+		</section>
+	);
+}
+
+function Presets({ held }: { readonly held: Props["held"] }) {
+	const { t } = useMessages(messages);
+	const { presets } = held.data;
+	const tune = held.can.tune;
+	const action = useAction(held);
+	const [name, setName] = useState("");
+	const names = Object.keys(presets);
+	if (tune === undefined && names.length === 0) return null;
+	return (
+		<section className={styles.section}>
+			<div className={styles.sectionHead}>
+				<h3>{t("presets")}</h3>
+			</div>
+			<div className={styles.presets}>
+				{names.map((preset) => (
+					<span key={preset} className={styles.preset}>
+						<button
+							type="button"
+							disabled={tune === undefined}
+							onClick={() =>
+								tune && void action.overlap((ctx) => tune.preset({ name: preset, load: true }, ctx))
+							}
+						>
+							{preset}
+						</button>
+						{tune !== undefined ? (
+							<button
+								type="button"
+								aria-label={t("remove")}
+								onClick={() => void action.overlap((ctx) => tune.preset({ name: preset, remove: true }, ctx))}
+							>
+								×
+							</button>
+						) : null}
+					</span>
+				))}
+			</div>
+			{tune !== undefined ? (
+				<div className={styles.row}>
+					<input
+						className={styles.text}
+						placeholder={t("presetName")}
+						value={name}
+						onChange={(event) => setName(event.target.value)}
+					/>
+					<Button
+						density="compact"
+						disabled={name.trim() === ""}
+						onClick={() => {
+							const saved = name.trim();
+							setName("");
+							void action.overlap((ctx) => tune.preset({ name: saved }, ctx));
+						}}
+					>
+						{t("savePreset")}
+					</Button>
+				</div>
+			) : null}
+			<ErrorLine text={action.error} />
+		</section>
+	);
+}
+
+function Notes({ held }: { readonly held: Props["held"] }) {
+	const { t } = useMessages(messages);
+	const { render } = held.data;
+	if (render.warnings.length === 0 && render.echo.length === 0) return null;
+	return (
+		<section className={styles.section}>
+			{render.warnings.length > 0 ? (
+				<>
+					<h3>{t("warnings")}</h3>
+					<ul className={styles.notes}>
+						{render.warnings.map((w, i) => (
+							<li key={String(i)}>{w}</li>
+						))}
+					</ul>
+				</>
+			) : null}
+			{render.echo.length > 0 ? (
+				<>
+					<h3>{t("echo")}</h3>
+					<ul className={styles.notes}>
+						{render.echo.map((w, i) => (
+							<li key={String(i)}>{w}</li>
+						))}
+					</ul>
+				</>
+			) : null}
+		</section>
+	);
+}
+
+/** The source tab: the shared OpenSCAD text, and Render. */
+function SourcePane({ held }: Props) {
+	const { t } = useMessages(messages);
+	const text = useCollabText(ModelSource, held.can.read, held.can.code);
+	const errorText = useErrorText();
+	const action = useAction(held);
+	const code = held.can.code;
+	const { render } = held.data;
+	return (
+		<div className={styles.source}>
+			<div className={styles.row}>
+				{code !== undefined ? (
+					<Button
+						density="compact"
+						pending={action.pending}
+						onClick={() => void action.run((ctx) => code.renderNow({}, ctx))}
+					>
+						{t("render")}
+					</Button>
+				) : null}
+				{render.status === "failed" ? <Text className={styles.bad}>{render.error}</Text> : null}
+			</div>
+			<div className={styles.editor}>
+				{text.kind === "open" ? <TextEditor label={t("source")} language="plain" text={text} /> : null}
+				{text.kind === "failed" ? <ErrorLine text={errorText(text.error)} /> : null}
+			</div>
+			<ErrorLine text={action.error} />
+		</div>
+	);
+}
