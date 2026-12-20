@@ -17,15 +17,18 @@ import {
 	TextReplacement,
 	Workspace,
 	WorkspaceId,
+	withTicks,
 } from "@earendil-works/p4/v1";
-import { chord, type ToolOutcome } from "@earendil-works/p4/v1/worker";
+import { chord, type PromptSection, type ToolOutcome } from "@earendil-works/p4/v1/worker";
 import {
 	answered,
 	defineTool,
 	getThingWith,
+	type HeldThing,
 	MAKER_NOTE,
 	makeAsAgents,
 	type SessionObjects,
+	thingHarness,
 	thingTools,
 	WORKSPACE_FROM,
 } from "@earendil-works/p4/v1/worker/harness";
@@ -68,6 +71,8 @@ export default defineFacet((_host, self) => {
 		description: "The 3D printer: its setup and live status (job, progress, temperatures, the filaments loaded).",
 		tools: ({ here }) => [makeWorkshop(here), status(), camera(), light()],
 	});
+	thingHarness(self, WorkshopKind, (things) => ({ prompt: [printerSection(things)] }));
+	thingHarness(self, ModelKind, (things) => ({ prompt: [modelsSection(things)] }));
 });
 
 const OPEN = agentTool(Workspace.name, "open");
@@ -476,4 +481,86 @@ function light() {
 			return answered({ on });
 		},
 	});
+}
+
+/** What a session that can reach a 3D Printer is for, and what the printer has loaded now. */
+function printerSection(things: readonly HeldThing<typeof WorkshopKind>[]): PromptSection {
+	return {
+		key: "printing",
+		render: () =>
+			safely(() => {
+				if (things.length === 0) return undefined;
+				const { thing, ref } = things[things.length - 1]!;
+				const read = withTicks(ref, "read");
+				const lines = [
+					"This place is a 3D printing workshop: people (often a parent and a child) design things with you and print " +
+						"them on their Bambu Lab printer. Each session is one thing being made. Work in 3D Models " +
+						`(${agentKind(ModelKind.name)}: read \`api("${agentKind(ModelKind.name)}")\` before your first model): make ` +
+						`one, show it beside the conversation with ${OPEN}, give it parameters people tune with sliders, look at it ` +
+						"after every change, slice it when they want to print, open it in Bambu Studio for them to press Print. " +
+						"Keep explanations short and friendly; suggest what to tune. Never send print commands: printing is " +
+						"a person's step in Bambu Studio.",
+					`The printer is the 3D Printer thing ${thing} (${agentKind(WorkshopKind.name)}: status, camera, light).`,
+				];
+				const printer = read?.printer.value;
+				const status = read?.status.value;
+				if (printer !== undefined && status !== undefined && printer.serial !== "") {
+					const state =
+						status.link !== "online"
+							? `offline${status.problem ? ` (${status.problem})` : ""}`
+							: `${status.state || "unknown"}${status.job ? `: ${status.job}` : ""}${
+									status.state === "RUNNING" ? ` ${status.percent}%, ${status.remaining} min left` : ""
+								}`;
+					lines.push(
+						`${printer.name} (Bambu Lab ${printer.model || "printer"}) is ${state}; light ${status.light ? "on" : "off"}; camera ${status.camera ? "on" : "off"}.`,
+					);
+					const loaded = status.trays.filter((t) => t.material !== "");
+					if (loaded.length > 0) {
+						lines.push(
+							"Loaded filaments (prefer these colors): " +
+								loaded
+									.map(
+										(t) =>
+											`${t.slot} ${t.color} ${t.name || t.material}${t.remain >= 0 ? ` ${t.remain}%` : ""}`,
+									)
+									.join("; ") +
+								".",
+						);
+					}
+				}
+				return lines.join("\n");
+			}),
+	};
+}
+
+/** The models of this session: what they are and the pins still open on them. */
+function modelsSection(things: readonly HeldThing<typeof ModelKind>[]): PromptSection {
+	return {
+		key: "printing-models",
+		render: () =>
+			safely(() => {
+				const own = things.filter((one) => one.depth === 0);
+				if (own.length === 0) return undefined;
+				const lines = own.map(({ thing, ref }) => {
+					const read = withTicks(ref, "read");
+					const render = read?.render.value;
+					const open = read?.pins.value.filter((pin) => !pin.done).length ?? 0;
+					const size =
+						render !== undefined && render.size.length === 3
+							? ` ${render.size.map((n) => Math.round(n)).join("x")} mm`
+							: "";
+					return `- ${thing} "${ref.name.value}": ${render?.status ?? "unknown"}${size}${open > 0 ? `, ${open} open pin(s)` : ""}`;
+				});
+				return ["3D models in this session:", ...lines].join("\n");
+			}),
+	};
+}
+
+/** `render` answered, or nothing when a value isn't there yet (a member not loaded reads as a throw). */
+function safely(render: () => string | undefined): string | undefined {
+	try {
+		return render();
+	} catch {
+		return undefined;
+	}
 }
