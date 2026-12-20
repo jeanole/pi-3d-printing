@@ -5,8 +5,5 @@
 	"title": "3D Printing",
 	"description": "3D modelling and printing for a Bambu Lab printer, together in a session: parametric models with a live 3D view and sliders, slicing with Bambu Studio, and the printer's live status.",
 	"icon": "build",
-	"requires": [
-		"pi.harness",
-		"pi.sessions"
-	]
+	"requires": ["pi.harness", "pi.sessions"]
 }

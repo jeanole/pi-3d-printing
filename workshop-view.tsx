@@ -3,7 +3,7 @@
 
 import { Button, Text } from "@earendil-works/elanor-react";
 import { ErrorLine, type ThingViewProps, useAction, useMessages } from "@earendil-works/p4/v1/web";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { FoundPrinter, WorkshopKind } from "./contract.ts";
 import { messages } from "./messages.ts";
 import styles from "./printing.module.css";
@@ -81,6 +81,7 @@ export function WorkshopScreen({ held }: Props) {
 					</div>
 				</section>
 			) : null}
+			{status.camera && read !== undefined ? <CameraView held={held} /> : null}
 			{status.trays.length > 0 ? (
 				<section>
 					<h3>{t("filaments")}</h3>
@@ -215,6 +216,52 @@ function SetUp({ held, onDone }: { readonly held: Props["held"]; readonly onDone
 				</Button>
 			</div>
 			<ErrorLine text={find.error ?? save.error} />
+		</section>
+	);
+}
+
+/** The printer's camera: a new picture as soon as the server has one (about two a second) while shown. */
+function CameraView({ held }: { readonly held: Props["held"] }) {
+	const { t } = useMessages(messages);
+	const read = held.can.read;
+	const pull = useAction(held);
+	const [picture, setPicture] = useState<{ readonly src: string; readonly at: number } | undefined>(undefined);
+	const [problem, setProblem] = useState("");
+	useEffect(() => {
+		if (read === undefined) return;
+		let stopped = false;
+		let after = 0;
+		const loop = async () => {
+			while (!stopped) {
+				if (document.hidden) {
+					await new Promise((resolve) => setTimeout(resolve, 1000));
+					continue;
+				}
+				const result = await pull.overlap((ctx) => read.snapshot({ after }, ctx));
+				if (stopped) return;
+				if (result.kind === "done" && result.value.data !== "") {
+					after = result.value.at;
+					setPicture({ src: `data:${result.value.mimeType};base64,${result.value.data}`, at: result.value.at });
+					setProblem("");
+				} else {
+					setProblem(result.kind === "done" ? result.value.problem : result.error);
+					await new Promise((resolve) => setTimeout(resolve, 3000));
+				}
+			}
+		};
+		void loop();
+		return () => {
+			stopped = true;
+		};
+	}, [read, pull]);
+	return (
+		<section className={styles.camera}>
+			<h3>{t("camera")}</h3>
+			{picture !== undefined ? (
+				<img src={picture.src} alt={t("camera")} />
+			) : (
+				<div className={styles.cameraEmpty}>{problem !== "" ? problem : t("cameraStarting")}</div>
+			)}
 		</section>
 	);
 }

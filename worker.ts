@@ -9,6 +9,7 @@ import {
 	defineFacet,
 	type JsonObject,
 	lit,
+	num,
 	obj,
 	oneOf,
 	opt,
@@ -65,7 +66,7 @@ export default defineFacet((_host, self) => {
 	});
 	thingTools(self, WorkshopKind, {
 		description: "The 3D printer: its setup and live status (job, progress, temperatures, the filaments loaded).",
-		tools: ({ here }) => [makeWorkshop(here), status()],
+		tools: ({ here }) => [makeWorkshop(here), status(), camera()],
 	});
 });
 
@@ -433,5 +434,30 @@ function status() {
 					return { printer: ref.printer.value, status: ref.status.value };
 				}, context),
 			),
+	});
+}
+
+function camera() {
+	return defineTool({
+		name: "camera",
+		description:
+			`A picture from the printer's camera of a 3D Printing thing (${WORKSHOP_FROM}), taken now: look at a print ` +
+			"(its first layer, spaghetti, whether the plate is empty). Needs LAN Only Liveview on the printer.",
+		parameters: obj({ workshop: WorkshopId }),
+		structuredOutputSchema: obj({ image: opt(ImagePart), at: num(), problem: str() }),
+		replay: "safe",
+		execute: async ({ workshop }, _api, context) => {
+			const frame = await chord(
+				async (ctx) => (await getThingWith(WorkshopKind, workshop, "read", ctx)).snapshot({}, ctx),
+				context,
+			);
+			if (frame.data === "") return answered({ at: 0, problem: frame.problem });
+			const image = { type: "image" as const, data: frame.data, mimeType: frame.mimeType };
+			const json = { at: frame.at, problem: "" };
+			return {
+				output: [image, { type: "text" as const, text: JSON.stringify(json) }],
+				structuredOutput: { image, ...json },
+			};
+		},
 	});
 }

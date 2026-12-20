@@ -136,6 +136,7 @@ export default defineFacet((host) => {
 				discover: (args, ctx) => printer.discover(args, ctx),
 				configure: (args, ctx) => printer.configure(args, ctx),
 				refresh: (ctx) => printer.refresh(ctx),
+				snapshot: (args, ctx) => printer.snapshot(args, ctx),
 			};
 		},
 	});

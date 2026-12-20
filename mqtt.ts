@@ -107,12 +107,18 @@ export class MqttClient extends EventEmitter {
 			// CONNACK
 			const code = body[1] ?? 255;
 			if (code !== 0) {
-				this.emit("error", new Error(code === 4 || code === 5 ? "the printer refused the access code" : `refused (${code})`));
+				this.emit(
+					"error",
+					new Error(code === 4 || code === 5 ? "the printer refused the access code" : `refused (${code})`),
+				);
 				this.#socket?.destroy();
 				return;
 			}
 			this.connected = true;
-			this.#ping = setInterval(() => this.#socket?.write(Buffer.from([0xc0, 0])), ((this.#options.keepAlive ?? 30) * 1000) / 2);
+			this.#ping = setInterval(
+				() => this.#socket?.write(Buffer.from([0xc0, 0])),
+				((this.#options.keepAlive ?? 30) * 1000) / 2,
+			);
 			for (const topic of this.#subscriptions) this.#subscribe(topic);
 			this.emit("connect");
 		} else if (type === 3) {

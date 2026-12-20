@@ -588,3 +588,27 @@
 	align-items: center;
 	gap: 6px;
 }
+
+.camera {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.camera img {
+	inline-size: 100%;
+	border-radius: 10px;
+	background: #111;
+	aspect-ratio: 16 / 9;
+	object-fit: cover;
+}
+
+.cameraEmpty {
+	display: grid;
+	place-items: center;
+	aspect-ratio: 16 / 9;
+	border-radius: 10px;
+	background: #1d2026;
+	color: #c9ced6;
+	font: var(--semantic-typography-ui-secondary);
+}

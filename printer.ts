@@ -10,8 +10,9 @@ import dgram from "node:dgram";
 import { readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
-import { arr, type FacetHost, method, obj, opt, type P4Principal, str } from "@earendil-works/p4/v1";
-import { FoundPrinter, PrinterConfig, PrinterStatus, type Tray } from "./contract.ts";
+import { arr, type FacetHost, method, num as numSchema, obj, opt, type P4Principal, str } from "@earendil-works/p4/v1";
+import { Camera } from "./camera.ts";
+import { CameraFrame, FoundPrinter, PrinterConfig, PrinterStatus, type Tray } from "./contract.ts";
 import { MqttClient } from "./mqtt.ts";
 import { DATA_DIR, ensureDir } from "./paths.ts";
 import { printingPlugin } from "./plugin.ts";
@@ -26,6 +27,7 @@ export const Printer = printingPlugin.local("printer", {
 		discover: method(obj({}), arr(FoundPrinter)),
 		configure: method(obj({ host: str(), serial: str(), accessCode: opt(str()) })),
 		refresh: method(),
+		snapshot: method(obj({ after: opt(numSchema()) }), CameraFrame),
 	},
 });
 
@@ -50,6 +52,7 @@ export const OFFLINE: PrinterStatus = {
 	bedTarget: 0,
 	chamber: 0,
 	trays: [],
+	camera: false,
 	alerts: [],
 	updatedAt: 0 as PrinterStatus["updatedAt"],
 };
@@ -129,12 +132,18 @@ export function servePrinter(host: FacetHost<P4Principal>): void {
 		let raw: Record<string, unknown> = {};
 		let ended = false;
 		let flush: ReturnType<typeof setTimeout> | undefined;
+		const camera = new Camera();
+		let code = "";
 
 		const publish = () => {
 			if (flush !== undefined) return;
 			flush = setTimeout(() => {
 				flush = undefined;
-				if (!ended) status.set(statusOf(raw, status.value));
+				if (ended) return;
+				status.set(statusOf(raw, status.value));
+				const ipcam = isObject(raw.ipcam) ? raw.ipcam : undefined;
+				const url = text(ipcam?.rtsp_url);
+				camera.set(url.startsWith("rtsp") ? url.replace("://", `://bblp:${encodeURIComponent(code)}@`) : "");
 			}, 250);
 		};
 
@@ -148,7 +157,7 @@ export function servePrinter(host: FacetHost<P4Principal>): void {
 			disconnect();
 			if (saved === undefined || ended) return;
 			const codes = await studioCodes();
-			const code = saved.accessCode || codes[saved.serial];
+			code = saved.accessCode || codes[saved.serial] || "";
 			config.set({
 				host: saved.host,
 				serial: saved.serial,
@@ -223,6 +232,7 @@ export function servePrinter(host: FacetHost<P4Principal>): void {
 			},
 			() => {
 				ended = true;
+				camera.stop();
 				if (flush !== undefined) clearTimeout(flush);
 				disconnect();
 			},
@@ -245,6 +255,16 @@ export function servePrinter(host: FacetHost<P4Principal>): void {
 					...(accessCode ? { accessCode } : {}),
 				});
 				return null;
+			},
+			snapshot: async ({ after }) => {
+				const frame = await camera.frame(after ?? 0);
+				if (frame === undefined) {
+					const problem = status.value.camera
+						? camera.problem || "no picture yet"
+						: "the printer streams no camera: turn on LAN Only Liveview";
+					return { data: "", mimeType: "image/jpeg", at: 0, problem };
+				}
+				return { data: frame.jpeg.toString("base64"), mimeType: "image/jpeg", at: frame.at, problem: "" };
 			},
 			refresh: async () => {
 				if (client === undefined || saved === undefined) {
@@ -325,6 +345,7 @@ function statusOf(raw: Record<string, unknown>, before: PrinterStatus): PrinterS
 		bedTarget: round(num(raw.bed_target_temper)),
 		chamber: round(num(raw.chamber_temper)),
 		trays,
+		camera: text((isObject(raw.ipcam) ? raw.ipcam : {}).rtsp_url).startsWith("rtsp"),
 		alerts,
 		updatedAt: Date.now() as PrinterStatus["updatedAt"],
 	};

@@ -78,6 +78,8 @@ export const PrinterStatus = obj({
 	bedTarget: num(),
 	chamber: num(),
 	trays: arr(Tray),
+	/** Whether the printer streams its camera on the local network (LAN Only Liveview). */
+	camera: bool(),
 	/** Error codes the printer reports (HMS), as text. */
 	alerts: arr(str()),
 	updatedAt: EpochMs,
@@ -94,6 +96,10 @@ export const PrinterConfig = obj({
 	code: oneOf("studio", "typed", "none"),
 });
 export type PrinterConfig = Static<typeof PrinterConfig>;
+
+/** A camera picture: JPEG as base64 (`""`: none), when it was taken, and why there is none. */
+export const CameraFrame = obj({ data: str(), mimeType: str(), at: num(), problem: str() });
+export type CameraFrame = Static<typeof CameraFrame>;
 
 /** A printer found on the network by its broadcast. */
 export const FoundPrinter = obj({ host: str(), serial: str(), name: str(), model: str(), studioCode: bool() });
@@ -119,9 +125,15 @@ export const WorkshopKind = printingPlugin.thing("workshop", {
 		),
 		/** Asks the printer for its whole status now. */
 		refresh: method(),
+		/** The camera's newest picture (JPEG, base64) newer than `after` (ms), waiting a few seconds for one. */
+		snapshot: method(obj({ after: opt(num()) }), CameraFrame),
 	},
 	ticks: {
-		read: { label: messages.message("tickRead"), gives: ["printer", "status", "refresh"], atLeast: viewer },
+		read: {
+			label: messages.message("tickRead"),
+			gives: ["printer", "status", "refresh", "snapshot"],
+			atLeast: viewer,
+		},
 		edit: { label: messages.message("tickSetUp"), gives: ["read", "discover", "configure"], atLeast: editor },
 	},
 });

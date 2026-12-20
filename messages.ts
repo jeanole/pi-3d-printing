@@ -43,6 +43,8 @@ export const messages = printingPlugin.messages({
 		empty: "Empty",
 		refresh: "Refresh",
 		setUp: "Set up",
+		camera: "Camera",
+		cameraStarting: "Starting the camera…",
 
 		// model
 		parameters: "Parameters",
