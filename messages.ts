@@ -10,6 +10,8 @@ export const messages = printingPlugin.messages({
 		modelView: "Model",
 		tickRead: "Read",
 		tickSetUp: "Set up the printer",
+		tickLight: "Switch the light",
+		light: "Light",
 		tickTune: "Tune",
 		tickCode: "Edit the source",
 		tickAgent: "Agents' tools",

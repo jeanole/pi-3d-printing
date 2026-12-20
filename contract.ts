@@ -78,6 +78,8 @@ export const PrinterStatus = obj({
 	bedTarget: num(),
 	chamber: num(),
 	trays: arr(Tray),
+	/** Whether the chamber light is on. */
+	light: bool(),
 	/** Whether the printer streams its camera on the local network (LAN Only Liveview). */
 	camera: bool(),
 	/** Error codes the printer reports (HMS), as text. */
@@ -125,6 +127,8 @@ export const WorkshopKind = printingPlugin.thing("workshop", {
 		),
 		/** Asks the printer for its whole status now. */
 		refresh: method(),
+		/** Turns the chamber light on or off. */
+		setLight: method(obj({ on: bool() })),
 		/** The camera's newest picture (JPEG, base64) newer than `after` (ms), waiting a few seconds for one. */
 		snapshot: method(obj({ after: opt(num()) }), CameraFrame),
 	},
@@ -134,7 +138,8 @@ export const WorkshopKind = printingPlugin.thing("workshop", {
 			gives: ["printer", "status", "refresh", "snapshot"],
 			atLeast: viewer,
 		},
-		edit: { label: messages.message("tickSetUp"), gives: ["read", "discover", "configure"], atLeast: editor },
+		light: { label: messages.message("tickLight"), gives: ["read", "setLight"], atLeast: participant },
+		edit: { label: messages.message("tickSetUp"), gives: ["light", "discover", "configure"], atLeast: editor },
 	},
 });
 export type WorkshopId = IdOf<typeof WorkshopKind>;

@@ -10,7 +10,17 @@ import dgram from "node:dgram";
 import { readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
-import { arr, type FacetHost, method, num as numSchema, obj, opt, type P4Principal, str } from "@earendil-works/p4/v1";
+import {
+	arr,
+	bool as boolSchema,
+	type FacetHost,
+	method,
+	num as numSchema,
+	obj,
+	opt,
+	type P4Principal,
+	str,
+} from "@earendil-works/p4/v1";
 import { Camera } from "./camera.ts";
 import { CameraFrame, FoundPrinter, PrinterConfig, PrinterStatus, type Tray } from "./contract.ts";
 import { MqttClient } from "./mqtt.ts";
@@ -28,6 +38,7 @@ export const Printer = printingPlugin.local("printer", {
 		configure: method(obj({ host: str(), serial: str(), accessCode: opt(str()) })),
 		refresh: method(),
 		snapshot: method(obj({ after: opt(numSchema()) }), CameraFrame),
+		setLight: method(obj({ on: boolSchema() })),
 	},
 });
 
@@ -52,6 +63,7 @@ export const OFFLINE: PrinterStatus = {
 	bedTarget: 0,
 	chamber: 0,
 	trays: [],
+	light: false,
 	camera: false,
 	alerts: [],
 	updatedAt: 0 as PrinterStatus["updatedAt"],
@@ -256,6 +268,26 @@ export function servePrinter(host: FacetHost<P4Principal>): void {
 				});
 				return null;
 			},
+			setLight: async ({ on }) => {
+				if (client === undefined || saved === undefined || !client.connected)
+					throw new Error("the printer is offline");
+				const command = {
+					system: {
+						sequence_id: String(Date.now()),
+						command: "ledctrl",
+						led_node: "chamber_light",
+						led_mode: on ? "on" : "off",
+						led_on_time: 500,
+						led_off_time: 500,
+						loop_times: 0,
+						interval_time: 0,
+					},
+				};
+				client.publish(`device/${saved.serial}/request`, JSON.stringify(command));
+				raw = merge(raw, { lights_report: [{ node: "chamber_light", mode: on ? "on" : "off" }] });
+				status.set({ ...status.value, light: on });
+				return null;
+			},
 			snapshot: async ({ after }) => {
 				const frame = await camera.frame(after ?? 0);
 				if (frame === undefined) {
@@ -345,6 +377,9 @@ function statusOf(raw: Record<string, unknown>, before: PrinterStatus): PrinterS
 		bedTarget: round(num(raw.bed_target_temper)),
 		chamber: round(num(raw.chamber_temper)),
 		trays,
+		light: (Array.isArray(raw.lights_report) ? (raw.lights_report as unknown[]) : []).some(
+			(one) => isObject(one) && one.node === "chamber_light" && one.mode === "on",
+		),
 		camera: text((isObject(raw.ipcam) ? raw.ipcam : {}).rtsp_url).startsWith("rtsp"),
 		alerts,
 		updatedAt: Date.now() as PrinterStatus["updatedAt"],

@@ -17,6 +17,7 @@ export function WorkshopScreen({ held }: Props) {
 	const { printer, status } = held.data;
 	const [setting, setSetting] = useState(false);
 	const refresh = useAction(held);
+	const lightAction = useAction(held);
 	const read = held.can.read;
 	const link = status.link === "online" ? t("online") : status.link === "connecting" ? t("connecting") : t("offline");
 	const busy = status.state === "RUNNING" || status.state === "PREPARE" || status.state === "PAUSE";
@@ -44,6 +45,20 @@ export function WorkshopScreen({ held }: Props) {
 							onClick={() => void refresh.run((ctx) => read.refresh(ctx))}
 						>
 							{t("refresh")}
+						</Button>
+					) : null}
+					{held.can.light !== undefined && status.link === "online" ? (
+						<Button
+							density="compact"
+							hierarchy={status.light ? "primary" : "secondary"}
+							pending={lightAction.pending}
+							onClick={() => {
+								const light = held.can.light;
+								if (light !== undefined)
+									void lightAction.run((ctx) => light.setLight({ on: !status.light }, ctx));
+							}}
+						>
+							{`${t("light")}: ${status.light ? t("on") : t("off")}`}
 						</Button>
 					) : null}
 					{held.can.edit !== undefined ? (
@@ -110,7 +125,7 @@ export function WorkshopScreen({ held }: Props) {
 					))}
 				</ul>
 			) : null}
-			<ErrorLine text={refresh.error} />
+			<ErrorLine text={refresh.error ?? lightAction.error} />
 		</div>
 	);
 }

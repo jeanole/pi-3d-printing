@@ -66,7 +66,7 @@ export default defineFacet((_host, self) => {
 	});
 	thingTools(self, WorkshopKind, {
 		description: "The 3D printer: its setup and live status (job, progress, temperatures, the filaments loaded).",
-		tools: ({ here }) => [makeWorkshop(here), status(), camera()],
+		tools: ({ here }) => [makeWorkshop(here), status(), camera(), light()],
 	});
 });
 
@@ -458,6 +458,22 @@ function camera() {
 				output: [image, { type: "text" as const, text: JSON.stringify(json) }],
 				structuredOutput: { image, ...json },
 			};
+		},
+	});
+}
+
+function light() {
+	return defineTool({
+		name: "light",
+		description: `Turns the chamber light of the printer of a 3D Printing thing (${WORKSHOP_FROM}) on or off.`,
+		parameters: obj({ workshop: WorkshopId, on: bool() }),
+		structuredOutputSchema: obj({ on: bool() }),
+		execute: async ({ workshop, on }, _api, context) => {
+			await chord(
+				async (ctx) => (await getThingWith(WorkshopKind, workshop, "light", ctx)).setLight({ on }, ctx),
+				context,
+			);
+			return answered({ on });
 		},
 	});
 }
