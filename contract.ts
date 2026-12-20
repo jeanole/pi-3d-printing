@@ -1,6 +1,6 @@
 // The 3D Printing plugin's kinds. Data only: every facet imports it.
 //
-// - The workshop (`mitsuhiko.printing.workshop`, "3D Printing"): one per project. The printer this Pi talks to (a Bambu
+// - The workshop (`mitsuhiko.printing.workshop`, "3D Printer"): one per project. The printer this Pi talks to (a Bambu
 //   Lab printer on the local network, found by its broadcast, its access code read from Bambu Studio's settings) and its
 //   live status: job, progress, temperatures, the filaments loaded in its slots.
 // - The model (`mitsuhiko.printing.model`, "3D Model"): one per thing being made, usually in the session about it. Its

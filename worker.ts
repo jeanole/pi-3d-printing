@@ -404,7 +404,7 @@ function makeWorkshop(here: SessionObjects["here"]) {
 	return defineTool({
 		name: "make",
 		description:
-			`Makes a 3D Printing thing (the printer and its live status) in your session, or in a place (${WORKSPACE_FROM}): ` +
+			`Makes a 3D Printer thing (the printer and its live status) in your session, or in a place (${WORKSPACE_FROM}): ` +
 			`one per project is enough. Answers \`{ workshop }\`; show it with ${OPEN}. ${MAKER_NOTE}`,
 		parameters: obj({ workspace: opt(WorkspaceId), name: str({ min: 1, max: 200 }) }),
 		structuredOutputSchema: obj({ workshop: WorkshopId }),
@@ -422,7 +422,7 @@ function status() {
 	return defineTool({
 		name: "status",
 		description:
-			`The printer of a 3D Printing thing (${WORKSHOP_FROM}) and its live status: state, job, progress, ` +
+			`The printer of a 3D Printer thing (${WORKSHOP_FROM}) and its live status: state, job, progress, ` +
 			"temperatures, the filaments loaded in its slots (color, material, percent left), alerts.",
 		parameters: obj({ workshop: WorkshopId }),
 		structuredOutputSchema: obj({ printer: PrinterConfig, status: PrinterStatus }),
@@ -441,7 +441,7 @@ function camera() {
 	return defineTool({
 		name: "camera",
 		description:
-			`A picture from the printer's camera of a 3D Printing thing (${WORKSHOP_FROM}), taken now: look at a print ` +
+			`A picture from the printer's camera of a 3D Printer thing (${WORKSHOP_FROM}), taken now: look at a print ` +
 			"(its first layer, spaghetti, whether the plate is empty). Needs LAN Only Liveview on the printer.",
 		parameters: obj({ workshop: WorkshopId }),
 		structuredOutputSchema: obj({ image: opt(ImagePart), at: num(), problem: str() }),
@@ -465,7 +465,7 @@ function camera() {
 function light() {
 	return defineTool({
 		name: "light",
-		description: `Turns the chamber light of the printer of a 3D Printing thing (${WORKSHOP_FROM}) on or off.`,
+		description: `Turns the chamber light of the printer of a 3D Printer thing (${WORKSHOP_FROM}) on or off.`,
 		parameters: obj({ workshop: WorkshopId, on: bool() }),
 		structuredOutputSchema: obj({ on: bool() }),
 		execute: async ({ workshop, on }, _api, context) => {

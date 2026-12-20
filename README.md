@@ -6,7 +6,7 @@ printer's live status.
 
 ## What it adds
 
-- **3D Printing** (`mitsuhiko.printing.workshop`): put one in a project. It holds the printer and its live status:
+- **3D Printer** (`mitsuhiko.printing.workshop`): put one in a project. It holds the printer and its live status:
   the job, progress, temperatures, and the filaments loaded in the 9 slots. On first use the plugin finds the printer
   on the network and reads its LAN access code from Bambu Studio's settings on this computer. An Admin can pick
   another printer or type in an access code.

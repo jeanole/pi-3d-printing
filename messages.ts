@@ -4,7 +4,7 @@ import { printingPlugin } from "./plugin.ts";
 
 export const messages = printingPlugin.messages({
 	en: {
-		workshopTitle: "3D Printing",
+		workshopTitle: "3D Printer",
 		workshopView: "Printer",
 		modelTitle: "3D Model",
 		modelView: "Model",
