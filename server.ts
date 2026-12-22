@@ -15,12 +15,12 @@ import {
 	defineFacet,
 	invalid,
 	obj,
-	type P4Principal,
+	type PiRoamPrincipal,
 	type Self,
 	until,
 	uuidv7,
-} from "@earendil-works/p4/v1";
-import { Gives, ServerRuntime, thingServer, WorkspaceKindOf } from "@earendil-works/p4/v1/server";
+} from "@earendil-works/pi-roam/v1";
+import { Gives, ServerRuntime, thingServer, WorkspaceKindOf } from "@earendil-works/pi-roam/v1/server";
 import {
 	type ModelId,
 	ModelInput,
@@ -156,7 +156,7 @@ export default defineFacet((host) => {
 			const place = self.get(WorkspaceKindOf, { workspace }).kind;
 			const runtime = self.registry(ServerRuntime);
 
-			const render = (ctx: Ctx<P4Principal>) =>
+			const render = (ctx: Ctx<PiRoamPrincipal>) =>
 				queued(thing, async () => {
 					const started = Date.now();
 					const source = (await text.read(ctx)).text;
@@ -206,7 +206,7 @@ export default defineFacet((host) => {
 					return info;
 				});
 
-			const slice = async (ctx: Ctx<P4Principal>): Promise<SliceInfo> => {
+			const slice = async (ctx: Ctx<PiRoamPrincipal>): Promise<SliceInfo> => {
 				const now = await until(made.value, () => true, ctx);
 				if (now.render.status !== "ok") throw invalid("args", "printing: render the model first");
 				const revision = now.render.revision;

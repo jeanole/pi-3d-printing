@@ -18,8 +18,8 @@ import {
 	Workspace,
 	WorkspaceId,
 	withTicks,
-} from "@earendil-works/p4/v1";
-import { chord, type PromptSection, type ToolOutcome } from "@earendil-works/p4/v1/worker";
+} from "@earendil-works/pi-roam/v1";
+import { chord, type PromptSection, type ToolOutcome } from "@earendil-works/pi-roam/v1/worker";
 import {
 	answered,
 	defineTool,
@@ -31,7 +31,7 @@ import {
 	thingHarness,
 	thingTools,
 	WORKSPACE_FROM,
-} from "@earendil-works/p4/v1/worker/harness";
+} from "@earendil-works/pi-roam/v1/worker/harness";
 import {
 	ModelFiles,
 	ModelId,

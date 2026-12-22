@@ -13,7 +13,7 @@ import {
 	useCollabText,
 	useErrorText,
 	useMessages,
-} from "@earendil-works/p4/v1/web";
+} from "@earendil-works/pi-roam/v1/web";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ModelKind, ParamDef, Pin } from "./contract.ts";
 import { ModelSource } from "./contract.ts";

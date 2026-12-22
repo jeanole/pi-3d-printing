@@ -2,7 +2,7 @@
 // for whoever may set it up, finding printers on the network and choosing one.
 
 import { Button, Text } from "@earendil-works/elanor-react";
-import { ErrorLine, type ThingViewProps, useAction, useMessages } from "@earendil-works/p4/v1/web";
+import { ErrorLine, type ThingViewProps, useAction, useMessages } from "@earendil-works/pi-roam/v1/web";
 import { useEffect, useState } from "react";
 import type { FoundPrinter, WorkshopKind } from "./contract.ts";
 import { messages } from "./messages.ts";

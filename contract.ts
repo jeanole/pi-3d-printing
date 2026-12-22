@@ -33,7 +33,7 @@ import {
 	TextReplacement,
 	unknown,
 	viewer,
-} from "@earendil-works/p4/v1";
+} from "@earendil-works/pi-roam/v1";
 import { messages } from "./messages.ts";
 import { printingPlugin } from "./plugin.ts";
 

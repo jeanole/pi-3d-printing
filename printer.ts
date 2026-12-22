@@ -18,9 +18,9 @@ import {
 	num as numSchema,
 	obj,
 	opt,
-	type P4Principal,
+	type PiRoamPrincipal,
 	str,
-} from "@earendil-works/p4/v1";
+} from "@earendil-works/pi-roam/v1";
 import { Camera } from "./camera.ts";
 import { CameraFrame, FoundPrinter, PrinterConfig, PrinterStatus, type Tray } from "./contract.ts";
 import { MqttClient } from "./mqtt.ts";
@@ -135,7 +135,7 @@ function modelName(code: string): string {
 }
 
 /** Serves `Printer` on `host`. */
-export function servePrinter(host: FacetHost<P4Principal>): void {
+export function servePrinter(host: FacetHost<PiRoamPrincipal>): void {
 	host.serve(Printer, (_params, self) => {
 		const config = self.writable<PrinterConfig>(NO_CONFIG);
 		const status = self.writable<PrinterStatus>(OFFLINE);

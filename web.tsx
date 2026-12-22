@@ -1,9 +1,9 @@
 // The 3D Printing plugin's web facet: the workshop's and the model's views, models as mentions, pins in transcripts.
 
-import { defineFacet, Translations } from "@earendil-works/p4/v1";
-import { BuildIcon, ShapesIcon, thingPage } from "@earendil-works/p4/v1/web";
-import { thingMention } from "@earendil-works/p4/v1/web/mentions";
-import { entryRenderer } from "@earendil-works/p4/v1/web/transcript";
+import { defineFacet, Translations } from "@earendil-works/pi-roam/v1";
+import { BuildIcon, ShapesIcon, thingPage } from "@earendil-works/pi-roam/v1/web";
+import { thingMention } from "@earendil-works/pi-roam/v1/web/mentions";
+import { entryRenderer } from "@earendil-works/pi-roam/v1/web/transcript";
 import { ModelKind, ModelView, PinSent, WorkshopKind, WorkshopView } from "./contract.ts";
 import { messages } from "./messages.ts";
 import { MODEL_READ, ModelScreen } from "./model-view.tsx";

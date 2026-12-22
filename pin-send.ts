@@ -8,18 +8,18 @@ import {
 	type Host,
 	invalid,
 	type KindName,
-	type P4Principal,
+	type PiRoamPrincipal,
 	sessionOf,
 	until,
 	type Watchable,
 	type WorkspaceId,
-} from "@earendil-works/p4/v1";
-import { callerKey, SessionAccess } from "@earendil-works/p4/v1/server";
-import { SessionControl, SessionWorkspace } from "@earendil-works/p4/v1/sessions";
+} from "@earendil-works/pi-roam/v1";
+import { callerKey, SessionAccess } from "@earendil-works/pi-roam/v1/server";
+import { SessionControl, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { type ModelId, type Pin, PinSent, type PinSentData } from "./contract.ts";
 
 export type PinTarget = {
-	readonly host: Pick<Host<P4Principal>, "root">;
+	readonly host: Pick<Host<PiRoamPrincipal>, "root">;
 	readonly workspace: WorkspaceId;
 	readonly model: ModelId;
 	readonly given: Watchable<Readonly<Record<string, { readonly depth: number; readonly name: string }>>>;
@@ -29,7 +29,7 @@ export type PinTarget = {
 export async function sendPin(
 	{ host, workspace, model, given, place }: PinTarget,
 	pin: Pin,
-	ctx: Ctx<P4Principal>,
+	ctx: Ctx<PiRoamPrincipal>,
 ): Promise<void> {
 	const principal = ctx.principal;
 	if (principal?.kind !== "person") throw forbidden("printing: only a person's pin is sent");
