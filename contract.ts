@@ -309,6 +309,15 @@ export const ModelKind = printingPlugin.thing("model", {
 		importFile: method(obj({ path: str({ min: 1, max: 4096 }) }), RenderInfo),
 		/** A picture of the render from one side. */
 		picture: method(obj({ view: opt(oneOf("iso", "front", "back", "left", "right", "top", "bottom")) }), Picture),
+		/**
+		 * Chunk `index` of a file to download, base64: `project` (the Bambu Studio project, with the H3C's settings once
+		 * sliced) or `sliced` (the sliced `.gcode.3mf`, when the slice is current). Answers the file's name and its
+		 * chunk count too.
+		 */
+		download: method(
+			obj({ file: oneOf("project", "sliced"), index: int({ min: 0 }) }),
+			obj({ name: str(), chunks: int(), data: str() }),
+		),
 		/** The model's files on This device. */
 		files: method(obj({}), ModelFiles),
 		/** Opens the project (sliced when it is current, else the render's) in Bambu Studio on the Pi's computer. */
@@ -333,7 +342,7 @@ export const ModelKind = printingPlugin.thing("model", {
 		},
 		tune: {
 			label: messages.message("tickTune"),
-			gives: ["read", "setValues", "preset", "pin", "pinDone", "sliceNow"],
+			gives: ["read", "setValues", "preset", "pin", "pinDone", "sliceNow", "download"],
 			atLeast: participant,
 		},
 		code: {

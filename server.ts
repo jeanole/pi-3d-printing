@@ -389,6 +389,27 @@ export default defineFacet((host) => {
 					if (!answer.ok) throw invalid("args", `printing: ${String(answer.error ?? "no picture")}`);
 					return { data: (await readFile(png)).toString("base64"), mimeType: "image/png" };
 				},
+				download: async ({ file, index }, ctx) => {
+					const m = await until(made.value, () => true, ctx);
+					const current = m.slice.status === "ok" && m.slice.revision === m.render.revision;
+					const sliced = path.join(dir, "slice", "sliced", "sliced.gcode.3mf");
+					const settled = path.join(dir, "slice", "project_h3c.3mf");
+					const plain = path.join(dir, "render", "project.3mf");
+					if (file === "sliced" && !current) throw invalid("args", "printing: slice the model first");
+					const source = file === "sliced" ? sliced : current ? settled : plain;
+					const bytes = await readFile(source).catch(() => {
+						throw invalid("args", "printing: render the model first");
+					});
+					const data = bytes.toString("base64");
+					const answers = await until(given, () => true, ctx);
+					const named = Object.hasOwn(answers, thing) ? answers[thing]?.name : undefined;
+					const base = (named || "model").replace(/[\\/:*?"<>|]+/g, "-").trim() || "model";
+					return {
+						name: file === "sliced" ? `${base}.gcode.3mf` : `${base}.3mf`,
+						chunks: Math.max(1, Math.ceil(data.length / PREVIEW_CHUNK)),
+						data: data.slice(index * PREVIEW_CHUNK, (index + 1) * PREVIEW_CHUNK),
+					};
+				},
 				files: async () => ({
 					folder: dir,
 					scad: path.join(dir, "model.scad"),

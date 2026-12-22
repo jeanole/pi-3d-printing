@@ -486,6 +486,8 @@ function Slice({ held }: { readonly held: Props["held"] }) {
 	const code = held.can.code;
 	const action = useAction(held);
 	const studio = useAction(held);
+	const download = useAction(held);
+	const downloadSliced = useAction(held);
 	const stale = slice.status === "stale" || (slice.status === "ok" && slice.revision !== render.revision);
 	return (
 		<section className={styles.section}>
@@ -500,6 +502,27 @@ function Slice({ held }: { readonly held: Props["held"] }) {
 							onClick={() => void action.run((ctx) => tune.sliceNow({}, ctx))}
 						>
 							{t("slice")}
+						</Button>
+					) : null}
+					{tune !== undefined ? (
+						<Button
+							density="compact"
+							hierarchy="secondary"
+							pending={download.pending}
+							disabled={render.status !== "ok"}
+							onClick={() => void download.run((ctx) => save(tune, "project", ctx))}
+						>
+							{t("download")}
+						</Button>
+					) : null}
+					{tune !== undefined && slice.status === "ok" && !stale ? (
+						<Button
+							density="compact"
+							hierarchy="tertiary"
+							pending={downloadSliced.pending}
+							onClick={() => void downloadSliced.run((ctx) => save(tune, "sliced", ctx))}
+						>
+							{t("downloadSliced")}
 						</Button>
 					) : null}
 					{code !== undefined ? (
@@ -534,7 +557,7 @@ function Slice({ held }: { readonly held: Props["held"] }) {
 					</ul>
 				</div>
 			) : null}
-			<ErrorLine text={action.error ?? studio.error} />
+			<ErrorLine text={action.error ?? studio.error ?? download.error ?? downloadSliced.error} />
 		</section>
 	);
 }
@@ -716,4 +739,28 @@ function SourcePane({ held }: Props) {
 			<ErrorLine text={action.error} />
 		</div>
 	);
+}
+
+type Downloads = NonNullable<Props["held"]["can"]["tune"]>;
+
+/** Fetches `file` in chunks and hands it to the browser as a download. */
+async function save(
+	tune: Downloads,
+	file: "project" | "sliced",
+	ctx: Parameters<Downloads["download"]>[1],
+): Promise<void> {
+	const first = await tune.download({ file, index: 0 }, ctx);
+	let data = first.data;
+	for (let index = 1; index < first.chunks; index++) data += (await tune.download({ file, index }, ctx)).data;
+	const text = atob(data);
+	const bytes = new Uint8Array(text.length);
+	for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i);
+	const url = URL.createObjectURL(new Blob([bytes], { type: "model/3mf" }));
+	const link = document.createElement("a");
+	link.href = url;
+	link.download = first.name;
+	document.body.appendChild(link);
+	link.click();
+	link.remove();
+	setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }

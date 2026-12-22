@@ -68,6 +68,8 @@ export const messages = printingPlugin.messages({
 		sliceStale: "The model changed since this slice",
 		sliceResult: (time: string, grams: number) => `${time} · ${grams} g`,
 		openInStudio: "Open in Bambu Studio",
+		download: "Download 3MF",
+		downloadSliced: "Download sliced",
 		code: "Source",
 		model: "Model",
 		render: "Render",
