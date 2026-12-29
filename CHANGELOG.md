@@ -8,6 +8,8 @@
   a change no longer renders again). Liberation fonts come along; `font = ...` also finds the computer's fonts.
 - Slicing picks the H3C profile of a loaded filament's material (PLA Matte, PETG, ...): it used to fall back to
   PLA Basic for every slot.
+- The repository: the plugin in `src/`, OpenSCAD and its fonts in `vendor/openscad/`, tests of the toolkit, and the
+  published `@earendil-works/pi-roam` as the dev dependency.
 
 ## [0.1.0]
 

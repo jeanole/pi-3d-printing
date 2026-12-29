@@ -1,6 +1,6 @@
-// OpenSCAD, run from its WebAssembly build (`openscad/openscad.js`, through `openscad/run.cjs`) in a Node child process:
+// OpenSCAD, run from its WebAssembly build (`vendor/openscad/openscad.js`, through `vendor/openscad/run.cjs`) in a Node child process:
 // the same arguments and files as the `openscad` command, nothing to install. Fonts: Liberation (OpenSCAD's default,
-// in `openscad/fonts`) always; the computer's own fonts too when the source names a font (reading them takes a while).
+// in `vendor/openscad/fonts`) always; the computer's own fonts too when the source names a font (reading them takes a while).
 
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -45,9 +45,9 @@ function fontConfigs(): Promise<{ bundled: string; system: string }> {
 			return file;
 		};
 		return {
-			bundled: await write("bundled.conf", [pluginFile("openscad/fonts")]),
+			bundled: await write("bundled.conf", [pluginFile("vendor/openscad/fonts")]),
 			system: await write("system.conf", [
-				pluginFile("openscad/fonts"),
+				pluginFile("vendor/openscad/fonts"),
 				...SYSTEM_FONTS.filter((d) => existsSync(d)),
 			]),
 		};
@@ -92,7 +92,7 @@ export async function runOpenscad(
 	return new Promise((resolve) => {
 		execFile(
 			process.execPath,
-			[pluginFile("openscad/run.cjs"), ...args],
+			[pluginFile("vendor/openscad/run.cjs"), ...args],
 			{ cwd, env, timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 },
 			(error, stdout, stderr) => {
 				const timedOut = error && "killed" in error && error.killed && !error.code;
