@@ -96,6 +96,9 @@ const MODEL_INSTRUCTIONS = [
 	"Printability: lay flat faces on z = 0, avoid overhangs steeper than 45 degrees or add chamfers, walls at least " +
 		"1.2 mm, text at least 1 mm deep and 6 mm tall, clearances of 0.3 mm for parts that move or fit together. " +
 		"Several separate parts on one plate are fine: translate them apart.",
+	"Text: `text()` uses Liberation Sans unless `font` names another (Liberation Serif and Mono, or a font installed " +
+		'on the Pi\'s computer: `font = "Helvetica:style=Bold"`). Libraries in ~/Documents/OpenSCAD/libraries (BOSL2, ' +
+		"say) can be included.",
 	"Look at what you made with look (pictures from the sides you ask), and read it for the render's size, colors, " +
 		"warnings and `echo()` output. A failed render says OpenSCAD's error.",
 	"Pins: people click a point of the model and write a note; it comes to you as their message with a " +
@@ -290,7 +293,8 @@ function look() {
 		name: "look",
 		subject: onModel,
 		description:
-			`Pictures of a model (${MODEL_FROM}) with its current values, as OpenSCAD draws it: \`views\` among iso, ` +
+			`Pictures of a model (${MODEL_FROM}) with its current values (its render, shaded in its colors with outlines ` +
+			"at edges): `views` among iso, " +
 			"front, back, left, right, top, bottom (default iso; at most 4). Answers the pictures and the render's summary.",
 		parameters: obj({ model: ModelId, views: opt(arr(View, { min: 1, max: 4 })) }),
 		structuredOutputSchema: obj({ images: arr(ImagePart), render: RenderSummary }),

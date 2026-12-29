@@ -38,9 +38,19 @@ Show a model with `pi__things__workspace__open`.
 
 ## How it works
 
-- Rendering, previews, projects and slicing run in `toolkit/printing.py` (Python standard library only). It uses
-  OpenSCAD (`brew install --cask openscad@snapshot`) with the Manifold backend and
-  `/Applications/BambuStudio.app`.
+- Nothing to install besides Node (which Pi Roam runs on) and Bambu Studio (`/Applications/BambuStudio.app`) for
+  slicing. Rendering, previews, projects and pictures run in Node (`toolkit/`): OpenSCAD comes along as its
+  official WebAssembly build for Node (`openscad/openscad.js`, run as `node openscad/run.cjs`, a stand-in for the
+  `openscad` command) with the Manifold backend. Pictures for `look` are drawn by the toolkit itself from the
+  render's mesh (the WebAssembly build has no OpenGL). The live camera view needs `ffmpeg`.
+- Fonts: Liberation Sans, Serif and Mono (OpenSCAD's defaults) come along in `openscad/fonts`; a source that names a
+  `font` also gets the computer's fonts. Libraries in `~/Documents/OpenSCAD/libraries` (OpenSCAD's own place for
+  them) and `OPENSCADPATH` can be included.
+- `openscad/` is vendored as is: OpenSCAD 2026.12.29, `OpenSCAD-2026.12.29-WebAssembly-node.zip` from
+  <https://files.openscad.org/snapshots/> (SHA-256
+  `1a79f1e29fae73ea817dff3ae4fc3f6df5748334b7b1f374f790ae6ab48fc2ed`), GPL-2.0-or-later; it runs as a program of
+  its own, in a child process. The fonts are Liberation Fonts 2.1.5 (SIL Open Font License, `openscad/fonts/LICENSE`).
+  To update OpenSCAD, replace `openscad/openscad.js` with the newer zip's.
 - By default a Bambu Studio project uses one mesh with other colors painted on its triangles (`paint_color`).
   To give detached pieces 100% infill, use `echo("pi:solid", [xmin, ymin, xmax, ymax]);` in OpenSCAD. Each box
   selects a separate part by its plate XY coordinates before centering. Enclose whole pieces with a small margin;

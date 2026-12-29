@@ -1,5 +1,5 @@
 // The 3D Printing plugin on the server: the workshop (forwarding to the one printer, `printer.ts`) and the model: its
-// source (a shared text), its values, its render and slice (the toolkit, `toolkit/printing.py`, in the model's folder),
+// source (a shared text), its values, its render and slice (the toolkit, `toolkit/`, in the model's folder),
 // its pins (each also sent to the session's agent) and presets.
 //
 // Renders of one model run one at a time; a render asked for while one runs waits for it and then runs once for every
@@ -38,10 +38,17 @@ import {
 	STARTER_SOURCE,
 	WorkshopKind,
 } from "./contract.ts";
-import { ensureDir, modelDir, toolkit } from "./paths.ts";
+import { ensureDir, modelDir } from "./paths.ts";
 import { sendPin } from "./pin-send.ts";
 import { printingPlugin } from "./plugin.ts";
 import { Printer, servePrinter } from "./printer.ts";
+import {
+	settleProject,
+	sliceProject,
+	type Tray,
+	picture as toolkitPicture,
+	render as toolkitRender,
+} from "./toolkit/index.ts";
 
 void ModelInput;
 
@@ -167,16 +174,12 @@ export default defineFacet((host, self) => {
 					await ensureDir(dir);
 					await writeFile(path.join(dir, "model.scad"), source);
 					await made.update((m) => ({ ...m, render: { ...m.render, status: "rendering" } }), ctx);
-					const answer = await toolkit("render", [
-						"--scad",
+					const answer = await toolkitRender(
 						path.join(dir, "model.scad"),
-						"--values",
-						JSON.stringify(shown),
-						"--out",
+						shown,
 						path.join(dir, "render"),
-						"--name",
 						"model",
-					]);
+					);
 					let chunks = 0;
 					if (answer.ok) {
 						const preview = await readFile(path.join(dir, "render", "preview.json"), "utf8");
@@ -209,7 +212,7 @@ export default defineFacet((host, self) => {
 					return info;
 				});
 
-			const loadedTrays = async (ctx: Ctx<PiRoamPrincipal>): Promise<unknown[]> => {
+			const loadedTrays = async (ctx: Ctx<PiRoamPrincipal>): Promise<Tray[]> => {
 				try {
 					const printer = await ctx.get(Printer, {});
 					const trays = (await until(printer.status, () => true, ctx)).trays;
@@ -232,14 +235,7 @@ export default defineFacet((host, self) => {
 					throw invalid("args", "printing: render the model first");
 				});
 				const settled = path.join(dir, "open", "project_h3c.3mf");
-				const answer = await toolkit("settle", [
-					"--project",
-					plain,
-					"--out",
-					settled,
-					"--trays",
-					JSON.stringify(await loadedTrays(ctx)),
-				]);
+				const answer = await settleProject(plain, settled, await loadedTrays(ctx));
 				if (!answer.ok) {
 					await ensureDir(path.dirname(settled));
 					await copyFile(plain, settled);
@@ -253,14 +249,7 @@ export default defineFacet((host, self) => {
 				const revision = now.render.revision;
 				await made.update((m) => ({ ...m, slice: { ...m.slice, status: "slicing", error: "" } }), ctx);
 				const trays = await loadedTrays(ctx);
-				const answer = await toolkit("slice", [
-					"--project",
-					path.join(dir, "render", "project.3mf"),
-					"--out",
-					path.join(dir, "slice"),
-					"--trays",
-					JSON.stringify(trays),
-				]);
+				const answer = await sliceProject(path.join(dir, "render", "project.3mf"), path.join(dir, "slice"), trays);
 				const info: SliceInfo = answer.ok
 					? {
 							status: "ok",
@@ -412,16 +401,13 @@ export default defineFacet((host, self) => {
 					await ensureDir(dir);
 					await writeFile(path.join(dir, "model.scad"), source);
 					const png = path.join(dir, `view-${view ?? "iso"}.png`);
-					const answer = await toolkit("picture", [
-						"--scad",
+					const answer = await toolkitPicture(
 						path.join(dir, "model.scad"),
-						"--values",
-						JSON.stringify(shown),
-						"--out",
+						shown,
 						png,
-						"--view",
 						view ?? "iso",
-					]);
+						path.join(dir, "render"),
+					);
 					if (!answer.ok) throw invalid("args", `printing: ${String(answer.error ?? "no picture")}`);
 					return { data: (await readFile(png)).toString("base64"), mimeType: "image/png" };
 				},

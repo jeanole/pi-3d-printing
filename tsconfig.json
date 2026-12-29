@@ -3,5 +3,5 @@
 	"compilerOptions": {
 		"customConditions": ["source"]
 	},
-	"include": ["*.ts", "*.tsx", "test/**/*"]
+	"include": ["*.ts", "*.tsx", "toolkit/**/*.ts", "test/**/*"]
 }
