@@ -2,11 +2,14 @@
  * a pin in the transcript. Elanor's tokens where they fit. */
 
 .model {
+	/* The pane has a minimum height, not a definite height. A zero length
+    basis prevents the full parameter list from sizing the WebGL canvas. */
+	container-type: inline-size;
 	display: flex;
-	flex: 1;
+	flex: 1 1 0px;
 	flex-direction: column;
 	gap: var(--semantic-dimension-space-gap-small);
-	min-block-size: 0;
+	min-block-size: 360px;
 	min-inline-size: 0;
 }
 
@@ -59,7 +62,7 @@
 	position: relative;
 	flex: 1;
 	min-inline-size: 0;
-	min-block-size: 320px;
+	min-block-size: 0;
 	border-radius: 10px;
 	overflow: hidden;
 	background: radial-gradient(circle at 50% 30%, #3a4048, #1d2026);
@@ -178,6 +181,7 @@
 
 .side {
 	inline-size: 300px;
+	min-block-size: 0;
 	flex: none;
 	overflow-y: auto;
 	display: flex;
@@ -186,26 +190,28 @@
 	padding-inline-end: 2px;
 }
 
+.split[data-layout="above"] {
+	flex-direction: column;
+}
+.split[data-layout="above"] .side {
+	inline-size: auto;
+	flex: 1;
+}
+.side > * {
+	flex-shrink: 0;
+}
+
+/* A narrow pane always stacks, without overwriting the wide preference. */
 @container (inline-size < 640px) {
 	.split {
 		flex-direction: column;
 	}
 	.side {
 		inline-size: auto;
-		overflow: visible;
+		flex: 1;
 	}
-}
-
-@media (max-width: 700px) {
-	.split {
-		flex-direction: column;
-	}
-	.side {
-		inline-size: auto;
-		overflow: visible;
-	}
-	.stage {
-		min-block-size: 55vh;
+	.layoutToggle {
+		display: none;
 	}
 }
 
@@ -611,4 +617,23 @@
 	background: #1d2026;
 	color: #c9ced6;
 	font: var(--semantic-typography-ui-secondary);
+}
+
+.modelProgress {
+	position: absolute;
+	inset: 12px auto auto 12px;
+	inline-size: min(210px, 43%);
+	display: grid;
+	gap: 5px;
+	padding: 6px 10px;
+	border-radius: 8px;
+	background: rgba(20, 22, 26, 0.85);
+	color: white;
+	font: var(--semantic-typography-ui-secondary);
+	pointer-events: none;
+}
+.modelProgress progress {
+	inline-size: 100%;
+	block-size: 8px;
+	accent-color: #69baff;
 }

@@ -245,6 +245,9 @@ export class ModelViewer {
 		const height = Math.max(1, this.#host.clientHeight);
 		this.#renderer.setSize(width, height, false);
 		this.#camera.aspect = width / height;
+		// Frame by the shorter axis. OrbitControls keeps the person's zoom in
+		// the camera distance, so switching layout preserves their viewpoint.
+		this.#camera.zoom = Math.min(1, this.#camera.aspect);
 		this.#camera.updateProjectionMatrix();
 	}
 

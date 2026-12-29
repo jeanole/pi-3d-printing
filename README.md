@@ -41,8 +41,20 @@ Show a model with `pi__things__workspace__open`.
 - Rendering, previews, projects and slicing run in `toolkit/printing.py` (Python standard library only). It uses
   OpenSCAD (`brew install --cask openscad@snapshot`) with the Manifold backend and
   `/Applications/BambuStudio.app`.
-- A Bambu Studio project is one closed solid in the largest color, with the other colors painted on its triangles
-  (Bambu's `paint_color`), so the parts never overlap or leave holes.
+- By default a Bambu Studio project uses one mesh with other colors painted on its triangles (`paint_color`).
+  To give detached pieces 100% infill, use `echo("pi:solid", [xmin, ymin, xmax, ymax]);` in OpenSCAD. Each box
+  selects a separate part by its plate XY coordinates before centering. Enclose whole pieces with a small margin;
+  do not cross triangles or overlap boxes. The rest of the plate keeps its normal infill. Open as a project in
+  Bambu Studio; exporting plain geometry loses these settings.
+- To preview one bed and export all beds in one 3MF, expose a numeric `Plate` parameter and emit
+  `echo("pi:plates", "Plate", count, min(Plate, count));` when rendering a printable kit. Use the same
+  clamped index for geometry. The toolkit renders the other beds with `-D Plate=n` (1–16), adjusts the
+  preview selector range, preserves per-bed solid and grain settings, and totals the slice across beds.
+  The combined project must use at most nine filament colors. Omit the marker for ordinary single renders.
+- For directional wood grain, declare `pi_grain_mask=false;` under Hidden. In the normal branch echo
+  `echo("pi:grain");` once. When `pi_grain_mask` is true, generate only the modifier volume in the same
+  coordinate frame, intersecting the top layer. The 3MF uses aligned top paths at 45° with 135° inside
+  the mask. Inspect the sliced top layer in Bambu Studio; the solid preview intentionally stays flat.
 - Model files live in `~/.local/share/pi-3d-printing/models/<id>/`; the printer setup is in
   `~/.local/share/pi-3d-printing/printer.json`.
 - Printer status comes from the printer's local MQTT (port 8883), read only. In cloud mode the printer accepts no

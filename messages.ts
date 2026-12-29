@@ -57,6 +57,8 @@ export const messages = printingPlugin.messages({
 		presetName: "Name",
 		savePreset: "Save",
 		rendering: "Rendering…",
+		loadingPreview: "Loading preview…",
+		retryPreview: "Retry preview",
 		renderFailed: "The model didn't render",
 		notRendered: "Not rendered yet.",
 		size: (x: number, y: number, z: number) => `${x} × ${y} × ${z} mm`,
@@ -90,6 +92,8 @@ export const messages = printingPlugin.messages({
 		off: "Off",
 		pinnedBy: (name: string) => `Pinned by ${name}`,
 		resetView: "Reset view",
+		previewAbove: "Preview above",
+		previewLeft: "Preview left",
 	},
 });
 

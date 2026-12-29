@@ -14,9 +14,10 @@ import {
 	useErrorText,
 	useMessages,
 } from "@earendil-works/pi-roam/v1/web";
+import { usePreference } from "@earendil-works/pi-roam/v1/web/preferences";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ModelKind, ParamDef, Pin } from "./contract.ts";
-import { ModelSource } from "./contract.ts";
+import { ModelSource, PreviewAbove } from "./contract.ts";
 import { messages } from "./messages.ts";
 import styles from "./printing.module.css";
 import { ModelViewer, type Picked, type Preview } from "./viewer.ts";
@@ -68,10 +69,15 @@ function RenderStatus({ render }: { readonly render: Props["held"]["data"]["rend
 function ModelPane({ held }: Props) {
 	const { t } = useMessages(messages);
 	const { render, pins } = held.data;
+	const [above, setAbove] = usePreference(PreviewAbove);
+	const layout = useAction(held);
 	const host = useRef<HTMLDivElement>(null);
 	const labels = useRef<HTMLDivElement>(null);
 	const viewer = useRef<ModelViewer | undefined>(undefined);
-	const fetcher = useAction(held);
+	// Depend on the stable call, not the action object: pending changes when the fetch starts.
+	const { overlap, error: previewError } = useAction(held);
+	const [received, setReceived] = useState(0);
+	const [attempt, setAttempt] = useState(0);
 	const [picking, setPicking] = useState(false);
 	const [picked, setPicked] = useState<Picked | undefined>(undefined);
 	const [shownRevision, setShownRevision] = useState(-1);
@@ -95,27 +101,39 @@ function ModelPane({ held }: Props) {
 
 	// The newest preview, after each render that made one.
 	const read = held.can.read;
+	// biome-ignore lint/correctness/useExhaustiveDependencies: attempt retries a failed transfer of the same revision.
 	useEffect(() => {
 		if (read === undefined || render.chunks === 0 || render.revision === shownRevision) return;
 		let stale = false;
-		void fetcher.overlap(async (ctx) => {
+		setReceived(0);
+		void overlap(async (ctx) => {
 			let data = "";
-			let revision = -1;
+
 			for (let index = 0; index < render.chunks; index++) {
 				const chunk = await read.preview({ index }, ctx);
-				if (revision !== -1 && chunk.revision !== revision) return;
-				revision = chunk.revision;
+				if (stale || chunk.revision !== render.revision) return;
+				setReceived(index + 1);
 				data += chunk.data;
 			}
 			if (stale) return;
 			viewer.current?.setPreview(JSON.parse(data) as Preview);
-			setShownRevision(revision);
+			setShownRevision(render.revision);
 		});
 		return () => {
 			stale = true;
 		};
-	}, [read, render.chunks, render.revision, shownRevision, fetcher]);
+	}, [read, render.chunks, render.revision, shownRevision, overlap, attempt]);
 
+	const loading =
+		read !== undefined && render.status === "ok" && render.chunks > 0 && shownRevision !== render.revision;
+	const progress =
+		render.status === "rendering"
+			? t("rendering")
+			: loading
+				? t("loadingPreview")
+				: held.data.slice.status === "slicing"
+					? t("slicing")
+					: undefined;
 	const numbered = useMemo(() => pins.map((pin, index) => ({ pin, label: String(index + 1) })), [pins]);
 	// Pins scale with the model: drawn again once a preview is shown.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `shownRevision` redraws them at the new model's size.
@@ -124,11 +142,41 @@ function ModelPane({ held }: Props) {
 	}, [numbered, shownRevision]);
 
 	return (
-		<div className={styles.split}>
+		<div className={styles.split} data-layout={above ? "above" : "left"}>
 			<div className={styles.stage}>
 				<div className={styles.canvas} ref={host} data-picking={picking ? "true" : "false"} />
 				<div className={styles.labels} ref={labels} />
+				{loading && previewError ? (
+					<div className={styles.failure}>
+						{previewError}{" "}
+						<Button density="compact" onClick={() => setAttempt((n) => n + 1)}>
+							{t("retryPreview")}
+						</Button>
+					</div>
+				) : progress && render.status !== "failed" ? (
+					<div className={styles.modelProgress}>
+						<span>
+							{progress}
+							{loading ? ` ${Math.floor((received * 100) / render.chunks)}%` : null}
+						</span>
+						<progress
+							aria-label={progress}
+							max={loading ? render.chunks : 1}
+							value={loading ? received : undefined}
+						/>
+					</div>
+				) : null}
 				<div className={styles.stageTools}>
+					<div className={styles.layoutToggle}>
+						<Button
+							density="compact"
+							hierarchy="secondary"
+							pending={layout.pending}
+							onClick={() => void layout.run((ctx) => setAbove(!above, ctx))}
+						>
+							{above ? t("previewLeft") : t("previewAbove")}
+						</Button>
+					</div>
 					{held.can.tune !== undefined ? (
 						<Button
 							density="compact"
@@ -164,6 +212,7 @@ function ModelPane({ held }: Props) {
 				) : null}
 			</div>
 			<aside className={styles.side}>
+				<ErrorLine text={layout.error} />
 				<Parameters held={held} />
 				<Slice held={held} />
 				<Pins held={held} numbered={numbered} />

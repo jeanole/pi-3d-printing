@@ -39,6 +39,13 @@ import { printingPlugin } from "./plugin.ts";
 
 export { messages } from "./messages.ts";
 
+// A reader's layout, independent of shared model parameters and presets.
+export const PreviewAbove = printingPlugin.preference<boolean>("preview-above", {
+	version: 1,
+	schema: bool(),
+	default: false,
+});
+
 // ---------------------------------------------------------------- the printer
 
 /** A filament slot of the printer: where it is, what is loaded, how much is left. */

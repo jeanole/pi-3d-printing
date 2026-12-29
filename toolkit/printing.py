@@ -10,6 +10,8 @@ Standard library only (run with any python3 >= 3.9). Every command prints one JS
       A picture of the model rendered by OpenSCAD (what the agent looks at).
   printing.py slice   --project DIR/project.3mf --out DIR [--trays JSON]
       Slices the project with the H3C profiles in Bambu Studio's CLI: time, grams per filament, the sliced 3MF.
+  printing.py settle  --project DIR/project.3mf --out FILE.3mf [--trays JSON]
+      The project with the H3C settings and filaments in it (what Bambu Studio opens as a whole project), unsliced.
 """
 
 from __future__ import annotations
@@ -245,50 +247,147 @@ def write_preview(verts, tris, tcolors, mapping, palette, lo, hi, path: Path) ->
     return [{k: v for k, v in p.items() if k not in ("positions", "indices")} for p in parts]
 
 
-def write_project(verts, tris, tcolors, mapping, palette, lo, hi, path: Path, name: str) -> None:
-    """A Bambu Studio project: one closed object in the largest color, the other colors painted on its triangles."""
+def solid_regions(info):
+    """Consume echo("pi:solid", [xmin,ymin,xmax,ymax]) for detached pieces only."""
+    regions, messages = [], []
+    for line in info.get('echo', []):
+        if not line.startswith('"pi:solid", '):
+            messages.append(line)
+            continue
+        box = json.loads(line.split(', ', 1)[1])
+        if not (isinstance(box, list) and len(box) == 4 and
+                all(type(n) in (float, int) and math.isfinite(n) for n in box) and
+                box[0] < box[2] and box[1] < box[3]):
+            raise ValueError('pi:solid needs [xmin,ymin,xmax,ymax]')
+        regions.append(box)
+    if regions:
+        messages.append(f'100% zig-zag infill: {len(regions)} solid region(s)')
+        info['echo'] = messages
+    return regions
+
+
+def project_meshes(verts, tris, tcolors, regions):
+    """One ordinary volume, plus one volume per explicitly solid region.
+    Reindex without transforming: each volume shares the original plate origin."""
+    if not regions:
+        yield False, verts, tris, tcolors
+        return
+    def group(x, y, z):
+        return next((i for i, (l, b, r, t) in enumerate(regions, 1) if l <= x <= r and b <= y <= t), 0)
+    groups = [group(*v) for v in verts]
+    buckets = [({}, [], [], []) for _ in range(len(regions) + 1)]
+    for (a, b, c), col in zip(tris, tcolors):
+        k = groups[a]
+        if k != groups[b] or k != groups[c]:
+            raise ValueError('pi:solid boundary crosses a mesh; select whole detached pieces')
+        remap, vs, faces, colors = buckets[k]
+        face = []
+        for v in (a, b, c):
+            if v not in remap:
+                remap[v] = len(vs)
+                vs.append(verts[v])
+            face.append(remap[v])
+        faces.append(face)
+        colors.append(col)
+    for k, (_, vs, faces, colors) in enumerate(buckets):
+        if faces:
+            yield k != 0, vs, faces, colors
+        elif k:
+            raise ValueError('pi:solid region contains no pieces')
+
+
+def plate_model(verts, tris, tcolors, mapping, palette, lo, hi, name, regions, grain, offset):
+    """A Bambu Studio project: painted assembly with optional solid-infill parts."""
     def uid():
         return str(uuid.uuid4())
 
     cx, cy, z0 = (lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, lo[2]
     index = {p["color"]: i + 1 for i, p in enumerate(palette)}
-    vs = "\n".join(f'     <vertex x="{x - cx:.6g}" y="{y - cy:.6g}" z="{z - z0:.6g}"/>' for x, y, z in verts)
-    rows = []
-    for (a, b, c), col in zip(tris, tcolors):
-        n = index[mapping[col]]
-        paint = "" if n == 1 else f' paint_color="{paint_code(n)}"'
-        rows.append(f'     <triangle v1="{a}" v2="{b}" v3="{c}"{paint}/>')
-    ts = "\n".join(rows)
+    safe = name.replace("&", "&amp;").replace("<", "&lt;").replace('"', "&quot;")
+    meshes, components, parts = [], [], []
+    solid_number = 0
+    def volumes():
+        yield from project_meshes(verts, tris, tcolors, regions)
+        if grain is not None:
+            yield False, grain[0], grain[1], None
+
+    for i, (solid, points, faces, colors) in enumerate(volumes()):
+        modifier = colors is None
+        # Reserve id 2 for the enclosing assembly.
+        pid = offset + (i + 2 if i else 1)
+        solid_number += int(solid)
+        label = f"Solid {solid_number} (100%)" if solid else safe
+        if modifier:
+            label = 'Wood grain - 135 degrees'
+        extruder = index[mapping[colors[0]]] if solid else 1
+        vs = "\n".join(f'     <vertex x="{x - cx:.6g}" y="{y - cy:.6g}" z="{z - z0:.6g}"/>' for x, y, z in points)
+        rows = []
+        for j, (a, b, c) in enumerate(faces):
+            n = extruder if modifier else index[mapping[colors[j]]]
+            paint = "" if n == extruder else f' paint_color="{paint_code(n)}"'
+            rows.append(f'     <triangle v1="{a}" v2="{b}" v3="{c}"{paint}/>')
+        ts = "\n".join(rows)
+        meshes.append(f'  <object id="{pid}" p:UUID="{uid()}" type="model">\n   <mesh>\n    <vertices>\n{vs}\n    </vertices>\n'
+                      f'    <triangles>\n{ts}\n    </triangles>\n   </mesh>\n  </object>\n')
+        components.append(f'    <component p:path="/3D/Objects/object_1.model" objectid="{pid}" p:UUID="{uid()}" transform="1 0 0 0 1 0 0 0 1 0 0 0"/>\n')
+        config = ('      <metadata key="sparse_infill_density" value="100%"/>\n'
+                  '      <metadata key="sparse_infill_pattern" value="zig-zag"/>\n') if solid else ''
+        subtype = 'modifier_part' if modifier else 'normal_part'
+        if modifier:
+            config = '      <metadata key="infill_direction" value="135"/>\n'
+        else:
+            config += f'      <metadata key="extruder" value="{extruder}"/>\n'
+        parts.append(f'    <part id="{pid}" subtype="{subtype}">\n'
+                     f'      <metadata key="name" value="{label}"/>\n'
+                     '      <metadata key="matrix" value="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"/>\n'
+                     f'{config}    </part>\n')
     head = ('<?xml version="1.0" encoding="UTF-8"?>\n'
             '<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" '
             'xmlns:BambuStudio="http://schemas.bambulab.com/package/2021" '
             'xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06" requiredextensions="p">\n')
     obj_model = (head + ' <metadata name="BambuStudio:3mfVersion">1</metadata>\n <resources>\n'
-                 f'  <object id="1" p:UUID="{uid()}" type="model">\n   <mesh>\n    <vertices>\n{vs}\n    </vertices>\n'
-                 f'    <triangles>\n{ts}\n    </triangles>\n   </mesh>\n  </object>\n </resources>\n <build/>\n</model>\n')
-    px, py = PLATE[0] / 2, PLATE[1] / 2
-    safe = name.replace("&", "&amp;").replace("<", "&lt;").replace('"', "&quot;")
+                 + ''.join(meshes) + ' </resources>\n <build/>\n</model>\n')
+    return head, obj_model, ''.join(components), ''.join(parts), grain is not None
+
+
+def write_project(verts, tris, tcolors, mapping, palette, lo, hi, path: Path, name: str, regions=(), grain=None, plates=None) -> None:
+    def uid():
+        return str(uuid.uuid4())
+
+    plates = plates or [((verts, tris, tcolors), regions, grain)]
+    objects, items, configs, beds, files, links = [], [], [], [], [], []
+    cols = math.ceil(math.sqrt(len(plates)))
+    safe = name.replace('&', '&amp;').replace('<', '&lt;').replace('"', '&quot;')
+    # Studio resolves volume IDs across the entire archive, not per model file.
+    offset = 0
+    for i, (mesh, solids, mask) in enumerate(plates):
+        n, oid = i + 1, offset + 2
+        title = name if len(plates) == 1 else f'{name} - Plate {n}'
+        label = safe if len(plates) == 1 else f'Plate {n}'
+        head, model, components, parts, satin = plate_model(*mesh, mapping, palette, *bbox_of(mesh[0]), title, solids, mask, offset)
+        offset += components.count('<component ') + 1
+        filename = f'3D/Objects/object_{n}.model'
+        files.append((filename, model))
+        links.append(f' <Relationship Target="/{filename}" Id="rel-{n}" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>\n')
+        components = components.replace('3D/Objects/object_1.model', filename)
+        objects.append(f'  <object id="{oid}" p:UUID="{uid()}" type="model">\n   <components>\n{components}   </components>\n  </object>\n')
+        # Bambu Studio lays out its beds in a square grid with 20% gaps.
+        px = PLATE[0] * (.5 + 1.2 * (i % cols))
+        py = PLATE[1] * (.5 - 1.2 * (i // cols))
+        items.append(f'  <item objectid="{oid}" p:UUID="{uid()}" transform="1 0 0 0 1 0 0 0 1 {px} {py} 0" printable="1"/>\n')
+        configs.append(f'  <object id="{oid}">\n    <metadata key="name" value="{label}"/>\n    <metadata key="extruder" value="1"/>\n'
+                       + ('    <metadata key="top_surface_pattern" value="alignedrectilinear"/>\n'
+                          '    <metadata key="infill_direction" value="45"/>\n' if satin else '')
+                       + parts + '  </object>\n')
+        beds.append(f'  <plate>\n    <metadata key="plater_id" value="{n}"/>\n    <metadata key="plater_name" value="{label if len(plates)>1 else ""}"/>\n'
+                    '    <metadata key="locked" value="false"/>\n    <model_instance>\n'
+                    f'      <metadata key="object_id" value="{oid}"/>\n      <metadata key="instance_id" value="0"/>\n'
+                    f'      <metadata key="identify_id" value="{n}"/>\n    </model_instance>\n  </plate>\n')
     root_model = (head + ' <metadata name="Application">BambuStudio-02.09.02.65</metadata>\n'
                   ' <metadata name="BambuStudio:3mfVersion">1</metadata>\n'
-                  f' <metadata name="Title">{safe}</metadata>\n <resources>\n'
-                  f'  <object id="2" p:UUID="{uid()}" type="model">\n   <components>\n'
-                  f'    <component p:path="/3D/Objects/object_1.model" objectid="1" p:UUID="{uid()}" transform="1 0 0 0 1 0 0 0 1 0 0 0"/>\n'
-                  '   </components>\n  </object>\n'
-                  f' </resources>\n <build p:UUID="{uid()}">\n'
-                  f'  <item objectid="2" p:UUID="{uid()}" transform="1 0 0 0 1 0 0 0 1 {px} {py} 0" printable="1"/>\n'
-                  ' </build>\n</model>\n')
-    model_settings = (
-        '<?xml version="1.0" encoding="UTF-8"?>\n<config>\n'
-        f'  <object id="2">\n    <metadata key="name" value="{safe}"/>\n    <metadata key="extruder" value="1"/>\n'
-        '    <part id="1" subtype="normal_part">\n'
-        f'      <metadata key="name" value="{safe}"/>\n'
-        '      <metadata key="matrix" value="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"/>\n'
-        '      <metadata key="extruder" value="1"/>\n'
-        '    </part>\n  </object>\n'
-        '  <plate>\n    <metadata key="plater_id" value="1"/>\n    <metadata key="plater_name" value=""/>\n'
-        '    <metadata key="locked" value="false"/>\n    <model_instance>\n'
-        '      <metadata key="object_id" value="2"/>\n      <metadata key="instance_id" value="0"/>\n'
-        '      <metadata key="identify_id" value="1"/>\n    </model_instance>\n  </plate>\n</config>\n')
+                  f' <metadata name="Title">{safe}</metadata>\n <resources>\n' + ''.join(objects) +
+                  f' </resources>\n <build p:UUID="{uid()}">\n' + ''.join(items) + ' </build>\n</model>\n')
+    model_settings = ('<?xml version="1.0" encoding="UTF-8"?>\n<config>\n' + ''.join(configs) + ''.join(beds) + '</config>\n')
     content_types = (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">\n'
@@ -302,7 +401,7 @@ def write_project(verts, tris, tcolors, mapping, palette, lo, hi, path: Path, na
             '</Relationships>\n')
     model_rels = ('<?xml version="1.0" encoding="UTF-8"?>\n'
                   '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\n'
-                  ' <Relationship Target="/3D/Objects/object_1.model" Id="rel-1" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>\n'
+                  + ''.join(links) +
                   '</Relationships>\n')
     tmp = path.with_suffix(".tmp")
     with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
@@ -310,7 +409,8 @@ def write_project(verts, tris, tcolors, mapping, palette, lo, hi, path: Path, na
         z.writestr("_rels/.rels", rels)
         z.writestr("3D/3dmodel.model", root_model)
         z.writestr("3D/_rels/3dmodel.model.rels", model_rels)
-        z.writestr("3D/Objects/object_1.model", obj_model)
+        for filename, model in files:
+            z.writestr(filename, model)
         z.writestr("Metadata/model_settings.config", model_settings)
     tmp.replace(path)
 
@@ -327,6 +427,39 @@ def cmd_render(a) -> None:
     known = {p["name"] for p in defs.get("parameters", [])}
     applied = {k: v for k, v in values.items() if k in known}
     raw = outdir / "raw.3mf"
+    selected = render_plate(scad, applied, raw, defs)
+    mesh, info, grain = selected
+    marker = next((e for e in info['echo'] if e.startswith('"pi:plates", ')), None)
+    if not marker:
+        return finish(mesh, outdir, a.name or scad.stem, defs, info, grain)
+    _, key, count, current = json.loads('[' + marker + ']')
+    if key not in known or type(count) is not int or type(current) is not int or not 1 <= current <= count <= 16:
+        fail('Invalid pi:plates selector, count or index', params=defs)
+    for param in defs['parameters']:
+        if param['name'] == key:
+            param.update(min=1, max=count, step=1)
+    (outdir / "params.json").write_text(json.dumps(defs))
+    info['echo'].remove(marker)
+    info['echo'].insert(0, f'Preview {current}/{count}. Bambu Studio project includes all {count} plates.')
+    plates, colors = [], {}
+    with tempfile.TemporaryDirectory() as work:
+        for n in range(1, count+1):
+            if n == current:
+                m, report, mask = selected
+            else:
+                m, report, mask = render_plate(scad, {**applied, key:n}, Path(work)/f'{n}.3mf', defs)
+                if f'"pi:plates", "{key}", {count}, {n}' not in report['echo']:
+                    fail(f'Plate {n} did not confirm the requested index', params=defs)
+                info['warnings'].extend(f'Plate {n}: {w}' for w in report['warnings'])
+            for color in palette_of(*m, limit=MAX_FILAMENTS+1)[0]:
+                colors.setdefault(color['color'], color)
+            if len(colors) > MAX_FILAMENTS:
+                fail('Combined project exceeds the nine filament limit', params=defs)
+            plates.append((m, solid_regions(report), mask))
+    finish(mesh, outdir, a.name or scad.stem, defs, info, grain, plates, list(colors.values()))
+
+
+def render_plate(scad, applied, raw, defs):
     if raw.exists():
         raw.unlink()
     code, log = run_openscad(["--backend=manifold", "-O", "export-3mf/color-mode=model", "-o", str(raw), *defines(applied), scad.name], scad.parent)
@@ -336,19 +469,45 @@ def cmd_render(a) -> None:
     mesh = read_3mf(raw)
     if not mesh[1]:
         fail("The model is empty: OpenSCAD made no 3D geometry", params=defs, **info)
-    finish(mesh, outdir, a.name or scad.stem, defs, info)
+    grain = None
+    if '"pi:grain"' in info['echo']:
+        info['echo'].remove('"pi:grain"')
+        # Same coordinate frame as the normal mesh; never add to preview/palette.
+        with tempfile.TemporaryDirectory() as tmp:
+            mask = Path(tmp) / 'grain.stl'
+            code, log = run_openscad(['--backend=manifold', '--export-format', 'binstl', '-o', str(mask),
+                                      *defines(applied), '-D', 'pi_grain_mask=true', scad.name], scad.parent)
+            if code or not mask.exists():
+                fail('Missing grain modifier', params=defs, log=log[-2500:])
+            grain = read_stl(mask)
+        info['echo'].append('Satin grain: inspect 45/135 degree paths in Bambu Studio after slicing.')
+    return mesh, info, grain
 
 
-def finish(mesh, outdir: Path, name: str, defs: dict, info: dict) -> None:
+def finish(mesh, outdir: Path, name: str, defs: dict, info: dict, grain=None, plates=None, combined=None) -> None:
     verts, tris, tcolors = mesh
-    palette, mapping = palette_of(verts, tris, tcolors)
+    palette, mapping = (combined, {c["color"]: c["color"] for c in combined}) if combined else palette_of(verts, tris, tcolors)
     lo, hi = bbox_of(verts)
-    parts = write_preview(verts, tris, tcolors, mapping, palette, lo, hi, outdir / "preview.json")
-    write_project(verts, tris, tcolors, mapping, palette, lo, hi, outdir / "project.3mf", name)
+    # Multi-plate assemblies can have more display colors than a single print.
+    # Both palettes are sorted by area, so the first MAX_FILAMENTS remain the
+    # exact, ordered project palette used for paint codes and material selection.
+    display, display_mapping = palette, mapping
+    if '"pi:preview"' in info.get('echo', []):
+        info['echo'].remove('"pi:preview"')
+        if len(mapping) > MAX_FILAMENTS:
+            display, display_mapping = palette_of(verts, tris, tcolors, limit=min(64, len(mapping)))
+    parts = write_preview(verts, tris, tcolors, display_mapping, display, lo, hi, outdir / "preview.json")
+    write_project(verts, tris, tcolors, mapping, palette, lo, hi, outdir / "project.3mf", name, () if plates else solid_regions(info), grain, plates)
     size = [round(hi[k] - lo[k], 2) for k in range(3)]
     fits = size[0] <= PLATE[0] and size[1] <= PLATE[1] and size[2] <= PLATE[2]
+    if plates:
+        for m, _, _ in plates:
+            a, b = bbox_of(m[0])
+            fits = fits and all(b[i]-a[i] <= PLATE[i]+.001 for i in range(3))
     warnings = list(info.get("warnings", []))
-    if not fits:
+    if not fits and plates:
+        warnings.insert(0, "One or more plates exceed the build volume")
+    elif not fits:
         warnings.insert(0, f"The model ({size[0]} x {size[1]} x {size[2]} mm) is larger than the build plate ({PLATE[0]:g} x {PLATE[1]:g} x {PLATE[2]:g} mm)")
     out({"ok": True, "params": defs, "size": size, "fits": fits, "palette": parts,
          "triangles": len(tris), "echo": info.get("echo", []), "warnings": warnings})
@@ -448,20 +607,17 @@ def cube_stl(path: Path) -> None:
             o.write(struct.pack("<3f", 0, 0, 0) + b"".join(struct.pack("<3f", *v[i]) for i in t) + b"\0\0")
 
 
-def cmd_slice(a) -> None:
-    project = Path(a.project).resolve()
-    outdir = Path(a.out).resolve()
-    if outdir.exists():
-        shutil.rmtree(outdir)
-    outdir.mkdir(parents=True)
+def settle(project: Path, ready: Path, trays: list[dict], prof: Path) -> list[dict]:
+    """Writes `ready`: the project with the H3C machine, process and filament settings (each color on the loaded
+    filament nearest to it) in Metadata/project_settings.config, so Bambu Studio loads it as a whole project rather
+    than geometry only. Answers the filaments chosen."""
     preview = json.loads((project.parent / "preview.json").read_text())
-    palette = [{"color": p["color"], "filament": p["filament"]} for p in preview["parts"]]
-    trays = json.loads(a.trays or "[]")
+    palette = [{"color": p["color"], "filament": p["filament"]} for p in preview["parts"][:MAX_FILAMENTS]]
     machines, processes, filaments = index_profiles("machine"), index_profiles("process"), index_profiles("filament")
-    prof = outdir / "profiles"
-    prof.mkdir()
+    prof.mkdir(parents=True, exist_ok=True)
     m = resolve(machines, MACHINE)
     p = resolve(processes, PROCESS)
+    p["curr_bed_type"] = BED
     m["from"] = p["from"] = "system"
     (prof / "machine.json").write_text(json.dumps(m))
     (prof / "process.json").write_text(json.dumps(p))
@@ -488,12 +644,37 @@ def cmd_slice(a) -> None:
         with zipfile.ZipFile(tpl) as z:
             settings = json.loads(z.read("Metadata/project_settings.config"))
         settings["curr_bed_type"] = BED
-        ready = outdir / "project_h3c.3mf"
-        with zipfile.ZipFile(project) as src, zipfile.ZipFile(ready, "w", zipfile.ZIP_DEFLATED) as dst:
+        tmp_ready = ready.with_suffix(".tmp")
+        with zipfile.ZipFile(project) as src, zipfile.ZipFile(tmp_ready, "w", zipfile.ZIP_DEFLATED) as dst:
+            count = len(ET.fromstring(src.read('Metadata/model_settings.config')).findall('plate'))
+            for key in ('wipe_tower_x', 'wipe_tower_y'):
+                if count > 1 and settings.get(key):
+                    settings[key] = settings[key][:1] * count
             for item in src.infolist():
                 if item.filename != "Metadata/project_settings.config":
                     dst.writestr(item, src.read(item.filename))
             dst.writestr("Metadata/project_settings.config", json.dumps(settings, indent=1))
+        tmp_ready.replace(ready)
+    return chosen
+
+
+def cmd_settle(a) -> None:
+    project = Path(a.project).resolve()
+    ready = Path(a.out).resolve()
+    ready.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as prof:
+        chosen = settle(project, ready, json.loads(a.trays or "[]"), Path(prof))
+    out({"ok": True, "project": str(ready), "filaments": chosen})
+
+
+def cmd_slice(a) -> None:
+    project = Path(a.project).resolve()
+    outdir = Path(a.out).resolve()
+    if outdir.exists():
+        shutil.rmtree(outdir)
+    outdir.mkdir(parents=True)
+    ready = outdir / "project_h3c.3mf"
+    chosen = settle(project, ready, json.loads(a.trays or "[]"), outdir / "profiles")
     sliced = outdir / "sliced"
     sliced.mkdir()
     r = subprocess.run([STUDIO, "--allow-mix-temp", "--slice", "0", "--outputdir", str(sliced), "--export-3mf",
@@ -506,17 +687,35 @@ def cmd_slice(a) -> None:
     if result.get("return_code", -1) != 0 or not gcodes:
         fail("Slicing failed: " + str(result.get("error_string") or "no G-code"), log=((r.stdout or "") + (r.stderr or ""))[-3000:],
              project=str(ready))
-    g = gcodes[0].read_text(errors="ignore")
-    head = g[:200000]
+    with zipfile.ZipFile(ready) as z:
+        count = len(ET.fromstring(z.read('Metadata/model_settings.config')).findall('plate'))
+    if len(gcodes) != count:
+        fail(f'Expected {count} plates, but Bambu Studio sliced {len(gcodes)}', project=str(ready))
+    weights, lengths, layers, times = [], [], [], []
+    for gcode in gcodes:
+        with gcode.open(errors='ignore') as f:
+            head = f.read(200000)
 
-    def find(pattern):
-        mm = re.search(pattern, head)
-        return mm.group(1).strip() if mm else None
+        def find(pattern):
+            mm = re.search(pattern, head)
+            return mm.group(1).strip() if mm else None
 
-    grams = [float(x) for x in (find(r"; total filament weight \[g\] : (.*)") or "").split(",") if x.strip()]
-    meters = [float(x) for x in (find(r"; total filament length \[mm\] : (.*)") or "").split(",") if x.strip()]
-    layers = find(r"; total layer number: (\d+)")
-    time = find(r"; total estimated time: (.*)") or find(r"model printing time: ([^;]*)")
+        for values, unit in [(weights, r'weight \[g\]'), (lengths, r'length \[mm\]')]:
+            row = find(r'; total filament ' + unit + r' : (.*)') or ''
+            for i, val in enumerate(row.split(',')):
+                if val.strip():
+                    if len(values) <= i:
+                        values.extend([0.] * (i+1-len(values)))
+                    values[i] += float(val)
+        layers.append(int(find(r'; total layer number: (\d+)') or 0))
+        times.append(find(r'; total estimated time: (.*)') or find(r'model printing time: ([^;]*)'))
+    grams, meters = weights, lengths
+    layers = sum(layers)
+    time = times[0]
+    if len(times) > 1:
+        units = {'d':86400, 'h':3600, 'm':60, 's':1}
+        secs = sum(int(n)*units[u] for t in times for n,u in re.findall(r'(\d+)\s*([dhms])', t or ''))
+        time = f'{secs//3600}h {secs//60%60}m {secs%60}s' if secs and all(times) else None
     for c in chosen:
         i = c["filament"] - 1
         c["grams"] = round(grams[i], 2) if i < len(grams) else None
@@ -550,9 +749,13 @@ def main() -> None:
     s.add_argument("--project", required=True)
     s.add_argument("--out", required=True)
     s.add_argument("--trays", default="[]")
+    t = sub.add_parser("settle")
+    t.add_argument("--project", required=True)
+    t.add_argument("--out", required=True)
+    t.add_argument("--trays", default="[]")
     a = ap.parse_args()
     try:
-        {"render": cmd_render, "import": cmd_import, "picture": cmd_picture, "slice": cmd_slice}[a.cmd](a)
+        {"render": cmd_render, "import": cmd_import, "picture": cmd_picture, "slice": cmd_slice, "settle": cmd_settle}[a.cmd](a)
     except SystemExit:
         raise
     except Exception as e:  # noqa: BLE001 - one JSON answer whatever happens

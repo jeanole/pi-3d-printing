@@ -21,6 +21,7 @@ import {
 	uuidv7,
 } from "@earendil-works/pi-roam/v1";
 import { Gives, ServerRuntime, thingServer, WorkspaceKindOf } from "@earendil-works/pi-roam/v1/server";
+import { Preferences } from "@earendil-works/pi-roam/v1/server/preferences";
 import {
 	type ModelId,
 	ModelInput,
@@ -31,6 +32,7 @@ import {
 	Pin,
 	PREVIEW_CHUNK,
 	Presets,
+	PreviewAbove,
 	RenderInfo,
 	SliceInfo,
 	STARTER_SOURCE,
@@ -124,7 +126,8 @@ function queued(thing: string, job: () => Promise<RenderInfo>): Promise<RenderIn
 	return next;
 }
 
-export default defineFacet((host) => {
+export default defineFacet((host, self) => {
+	self.contribute(Preferences, [PreviewAbove]);
 	servePrinter(host);
 
 	thingServer(host, WorkshopKind, {
@@ -206,17 +209,50 @@ export default defineFacet((host) => {
 					return info;
 				});
 
+			const loadedTrays = async (ctx: Ctx<PiRoamPrincipal>): Promise<unknown[]> => {
+				try {
+					const printer = await ctx.get(Printer, {});
+					const trays = (await until(printer.status, () => true, ctx)).trays;
+					printer.release();
+					return trays;
+				} catch {
+					return [];
+				}
+			};
+
+			// The project Bambu Studio should open: the sliced one when the slice is current, otherwise the render with
+			// the H3C settings and the loaded filaments put in (a bare render loads as "geometry data only").
+			const studioProject = async (ctx: Ctx<PiRoamPrincipal>): Promise<string> => {
+				const m = await until(made.value, () => true, ctx);
+				if (m.slice.status === "ok" && m.slice.revision === m.render.revision) {
+					return path.join(dir, "slice", "project_h3c.3mf");
+				}
+				const plain = path.join(dir, "render", "project.3mf");
+				await stat(plain).catch(() => {
+					throw invalid("args", "printing: render the model first");
+				});
+				const settled = path.join(dir, "open", "project_h3c.3mf");
+				const answer = await toolkit("settle", [
+					"--project",
+					plain,
+					"--out",
+					settled,
+					"--trays",
+					JSON.stringify(await loadedTrays(ctx)),
+				]);
+				if (!answer.ok) {
+					await ensureDir(path.dirname(settled));
+					await copyFile(plain, settled);
+				}
+				return settled;
+			};
+
 			const slice = async (ctx: Ctx<PiRoamPrincipal>): Promise<SliceInfo> => {
 				const now = await until(made.value, () => true, ctx);
 				if (now.render.status !== "ok") throw invalid("args", "printing: render the model first");
 				const revision = now.render.revision;
 				await made.update((m) => ({ ...m, slice: { ...m.slice, status: "slicing", error: "" } }), ctx);
-				let trays: unknown[] = [];
-				try {
-					const printer = await ctx.get(Printer, {});
-					trays = (await until(printer.status, () => true, ctx)).trays;
-					printer.release();
-				} catch {}
+				const trays = await loadedTrays(ctx);
 				const answer = await toolkit("slice", [
 					"--project",
 					path.join(dir, "render", "project.3mf"),
@@ -392,11 +428,16 @@ export default defineFacet((host) => {
 				download: async ({ file, index }, ctx) => {
 					const m = await until(made.value, () => true, ctx);
 					const current = m.slice.status === "ok" && m.slice.revision === m.render.revision;
-					const sliced = path.join(dir, "slice", "sliced", "sliced.gcode.3mf");
-					const settled = path.join(dir, "slice", "project_h3c.3mf");
-					const plain = path.join(dir, "render", "project.3mf");
 					if (file === "sliced" && !current) throw invalid("args", "printing: slice the model first");
-					const source = file === "sliced" ? sliced : current ? settled : plain;
+					// The unsliced project is settled once, on the first chunk; the later chunks read the same file.
+					const source =
+						file === "sliced"
+							? path.join(dir, "slice", "sliced", "sliced.gcode.3mf")
+							: current
+								? path.join(dir, "slice", "project_h3c.3mf")
+								: index === 0
+									? await studioProject(ctx)
+									: path.join(dir, "open", "project_h3c.3mf");
 					const bytes = await readFile(source).catch(() => {
 						throw invalid("args", "printing: render the model first");
 					});
@@ -417,15 +458,7 @@ export default defineFacet((host) => {
 					sliced: path.join(dir, "slice", "project_h3c.3mf"),
 				}),
 				openInStudio: async (_args, ctx) => {
-					const m = await until(made.value, () => true, ctx);
-					const sliced = path.join(dir, "slice", "project_h3c.3mf");
-					const project =
-						m.slice.status === "ok" && m.slice.revision === m.render.revision
-							? sliced
-							: path.join(dir, "render", "project.3mf");
-					await stat(project).catch(() => {
-						throw invalid("args", "printing: render the model first");
-					});
+					const project = await studioProject(ctx);
 					await new Promise<void>((resolve, reject) =>
 						execFile("open", ["-a", "BambuStudio", project], (error) => (error ? reject(error) : resolve())),
 					);
