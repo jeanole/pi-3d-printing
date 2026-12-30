@@ -50,6 +50,7 @@ import { printingPlugin } from "./plugin.ts";
 import { Printers, servePrinters } from "./printer.ts";
 import {
 	listMachines,
+	machineFor,
 	machineNamed,
 	settleProject,
 	sliceProject,
@@ -220,7 +221,11 @@ export default defineFacet((host, self) => {
 								throw invalid("args", "printing: a printer this Pi doesn't own yet needs its address");
 							mine = await owned.own(accessCode ? { host: at, serial, accessCode } : { host: at, serial }, ctx);
 						}
-						const profile = machine || mine.config.machine;
+						// The printer reports its nozzle only after it connected: until then its model's 0.4 mm profile.
+						const profile =
+							machine ||
+							mine.config.machine ||
+							(mine.config.model !== "" ? ((await machineFor(mine.config.model))?.machine ?? "") : "");
 						if (profile === "")
 							throw invalid("args", `printing: no printer profile known for a ${mine.config.model}: name one`);
 						entry = {

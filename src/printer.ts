@@ -145,6 +145,22 @@ function modelName(code: string): string {
 	return names[code] ?? code;
 }
 
+/** The model a serial number names by its first three characters, for a printer that didn't announce itself on
+ * the network while it was added; `""` unknown. Only the prefixes Bambu Lab's printers are known to carry. */
+export function modelFromSerial(serial: string): string {
+	const prefixes: Record<string, string> = {
+		"00M": "X1C",
+		"00W": "X1",
+		"03W": "X1E",
+		"01S": "P1P",
+		"01P": "P1S",
+		"030": "A1 mini",
+		"039": "A1",
+		"094": "H2D",
+	};
+	return prefixes[serial.slice(0, 3).toUpperCase()] ?? "";
+}
+
 /** One owned printer's connection: its MQTT client, its merged report, its camera. */
 class Connection {
 	readonly saved: Saved;
@@ -333,7 +349,8 @@ export function servePrinters(host: FacetHost<PiRoamPrincipal>): void {
 				printers: [...connections.values()].map((c) => ({ config: c.config, status: c.status })),
 			});
 		};
-		const add = (saved: Saved) => {
+		const add = (kept: Saved) => {
+			const saved = kept.model !== "" ? kept : { ...kept, model: modelFromSerial(kept.serial) };
 			connections.get(saved.serial)?.end();
 			const c = new Connection(saved, changed);
 			connections.set(saved.serial, c);
@@ -397,7 +414,7 @@ export function servePrinters(host: FacetHost<PiRoamPrincipal>): void {
 					host,
 					serial,
 					name: found?.name ?? before?.name ?? serial,
-					model: found?.model ?? before?.model ?? "",
+					model: found?.model || before?.model || modelFromSerial(serial),
 					...(accessCode ? { accessCode } : before?.accessCode ? { accessCode: before.accessCode } : {}),
 				};
 				const c = before !== undefined && host === before.host && !accessCode ? connection(serial) : add(saved);
