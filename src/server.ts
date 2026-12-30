@@ -23,6 +23,7 @@ import {
 import { Gives, ServerRuntime, thingServer, WorkspaceKindOf } from "@earendil-works/pi-roam/v1/server";
 import { Preferences } from "@earendil-works/pi-roam/v1/server/preferences";
 import {
+	CameraShown,
 	type ModelId,
 	ModelInput,
 	ModelKind,
@@ -166,7 +167,7 @@ function queued(thing: string, job: () => Promise<RenderInfo>): Promise<RenderIn
 }
 
 export default defineFacet((host, self) => {
-	self.contribute(Preferences, [PreviewAbove]);
+	self.contribute(Preferences, [PreviewAbove, CameraShown]);
 	servePrinters(host);
 	serveProjectPrinters(host);
 
