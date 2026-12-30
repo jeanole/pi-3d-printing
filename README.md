@@ -38,6 +38,8 @@ printers, and see the live status of the printers this Pi owns.
 
   An Editor adds, renames, changes and removes printers. A project never changed shows every printer the Pi owns.
 
+  ![3D Printers: an H3C printing, with its progress, temperatures, the live camera and the loaded filaments](docs/screenshots/printer.png)
+
 ## For agents
 
 The `mitsuhiko__printing__model` and `mitsuhiko__printing__workshop` namespaces. Run
