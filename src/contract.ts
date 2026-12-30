@@ -1,8 +1,9 @@
 // The 3D Printing plugin's kinds. Data only: every facet imports it.
 //
-// - The workshop (`mitsuhiko.printing.workshop`, "3D Printer"): one per project. The printer this Pi talks to (a Bambu
-//   Lab printer on the local network, found by its broadcast, its access code read from Bambu Studio's settings) and its
-//   live status: job, progress, temperatures, the filaments loaded in its slots.
+// - The workshop (`mitsuhiko.printing.workshop`, "3D Printers"): one per project. The printers a project slices for, each
+//   bound to a Bambu Studio printer profile: printers this Pi owns (Bambu Lab printers on the local network, found by
+//   their broadcast, their access codes read from Bambu Studio's settings; each project picks from them) with their live
+//   status (job, progress, temperatures, the filaments loaded in their slots), and profiles alone (a printer elsewhere).
 // - The model (`mitsuhiko.printing.model`, "3D Model"): one per thing being made, usually in the session about it. Its
 //   OpenSCAD source (a text people and agents edit at once), its parameters (OpenSCAD's customizer comments) and their
 //   values (shared live: whoever moves a slider moves it for everyone), the render the server makes of them (a 3D
@@ -91,62 +92,151 @@ export const PrinterStatus = obj({
 	camera: bool(),
 	/** Error codes the printer reports (HMS), as text. */
 	alerts: arr(str()),
+	/** The nozzle's diameter in mm as the printer reports it (`0.4`), `""` unknown. */
+	nozzleDiameter: str(),
 	updatedAt: EpochMs,
 });
 export type PrinterStatus = Static<typeof PrinterStatus>;
 
-/** The printer this Pi talks to, as everyone may see it (never its access code). */
+/** A printer this Pi owns (talks to), as everyone may see it (never its access code). */
 export const PrinterConfig = obj({
 	host: str(),
 	serial: str(),
 	name: str(),
+	/** Bambu's name of its model: `H3C`, `A1 mini`. */
 	model: str(),
 	/** Where the access code comes from: Bambu Studio's settings, typed in, or none found. */
 	code: oneOf("studio", "typed", "none"),
+	/** Its Bambu Studio printer profile (`""`: none found for its model) and that profile's build volume. */
+	machine: str(),
+	volume: arr(num()),
 });
 export type PrinterConfig = Static<typeof PrinterConfig>;
+
+/** A printer this Pi owns and its live status. */
+export const OwnedPrinter = obj({ config: PrinterConfig, status: PrinterStatus });
+export type OwnedPrinter = Static<typeof OwnedPrinter>;
+
+const ENTRY_FIELDS = {
+	id: str(),
+	name: str({ max: 200 }),
+	/** Bambu Studio's machine profile: `Bambu Lab A1 0.4 nozzle`. */
+	machine: str(),
+	/** Bambu Studio's print profile, `""`: the machine's default. */
+	process: str(),
+	/** The machine's build volume in mm (x, y, z). */
+	volume: arr(num()),
+	/** The owned printer's serial, `""`: a profile alone (a printer elsewhere). */
+	serial: str(),
+};
+
+/** A printer of a project, as the project keeps it: a printer profile, and the owned printer it is (none: a profile). */
+export const PrinterEntry = obj(ENTRY_FIELDS);
+export type PrinterEntry = Static<typeof PrinterEntry>;
+
+/** A printer of a project as everyone sees it: its entry, and for an owned printer its address and live status. */
+export const ProjectPrinter = obj({
+	...ENTRY_FIELDS,
+	owned: bool(),
+	host: str(),
+	model: str(),
+	code: oneOf("studio", "typed", "none"),
+	status: PrinterStatus,
+});
+export type ProjectPrinter = Static<typeof ProjectPrinter>;
+
+/** A printer profile Bambu Studio offers: a model with a nozzle, its build volume and its print profiles. */
+export const PrinterProfile = obj({
+	machine: str(),
+	model: str(),
+	nozzle: str(),
+	volume: arr(num()),
+	/** Its print profiles, its default first. */
+	processes: arr(str()),
+});
+export type PrinterProfile = Static<typeof PrinterProfile>;
 
 /** A camera picture: JPEG as base64 (`""`: none), when it was taken, and why there is none. */
 export const CameraFrame = obj({ data: str(), mimeType: str(), at: num(), problem: str() });
 export type CameraFrame = Static<typeof CameraFrame>;
 
-/** A printer found on the network by its broadcast. */
-export const FoundPrinter = obj({ host: str(), serial: str(), name: str(), model: str(), studioCode: bool() });
+/** A printer found on the network by its broadcast, or owned by this Pi already (`owned`). */
+export const FoundPrinter = obj({
+	host: str(),
+	serial: str(),
+	name: str(),
+	model: str(),
+	studioCode: bool(),
+	owned: bool(),
+});
 export type FoundPrinter = Static<typeof FoundPrinter>;
 
 /** A workshop's one view. */
 export const WorkshopView = printingPlugin.view("workshop");
 
-/** The workshop: the printer and its live status. Read sees them; Edit (Admin) sets the printer up. */
+/** Which printer of a project (an entry's id, or its name); none: the first owned one. */
+const WhichPrinter = opt(str({ max: 200 }));
+
+/**
+ * The workshop: a project's printers and the live status of those this Pi owns. Read sees them; Light (Participant)
+ * switches a chamber light; Edit (Editor) adds, changes and removes printers.
+ */
 export const WorkshopKind = printingPlugin.thing("workshop", {
 	version: 1,
 	make: { atLeast: editor },
 	state: {
-		printer: PrinterConfig,
-		status: PrinterStatus,
+		printers: arr(ProjectPrinter),
 	},
 	methods: {
-		/** Listens for printers on the network for a few seconds. */
+		/** The printers this Pi owns and those answering on the network (for a few seconds). */
 		discover: method(obj({}), arr(FoundPrinter)),
-		/** Sets the printer: its address and serial, and an access code (empty: Bambu Studio's). */
-		configure: method(
-			obj({ host: str({ min: 1, max: 200 }), serial: str({ min: 1, max: 64 }), accessCode: opt(str({ max: 64 })) }),
+		/** The printer profiles Bambu Studio offers. */
+		profiles: method(obj({}), arr(PrinterProfile)),
+		/**
+		 * Adds a printer: an owned one by its `serial` (one not owned yet with its `host` and, unless Bambu Studio knows
+		 * it, its `accessCode`; its profile its model's unless given), or a profile alone (`machine`). Answers its id.
+		 */
+		addPrinter: method(
+			obj({
+				name: opt(str({ max: 200 })),
+				machine: opt(str({ max: 200 })),
+				process: opt(str({ max: 200 })),
+				serial: opt(str({ max: 64 })),
+				host: opt(str({ max: 200 })),
+				accessCode: opt(str({ max: 64 })),
+			}),
+			str(),
 		),
-		/** Asks the printer for its whole status now. */
-		refresh: method(),
-		/** Turns the chamber light on or off. */
-		setLight: method(obj({ on: bool() })),
-		/** The camera's newest picture (JPEG, base64) newer than `after` (ms), waiting a few seconds for one. */
-		snapshot: method(obj({ after: opt(num()) }), CameraFrame),
+		/** Changes a printer's name or profiles (a new `machine` takes its default print profile unless one is given). */
+		updatePrinter: method(
+			obj({
+				id: str(),
+				name: opt(str({ min: 1, max: 200 })),
+				machine: opt(str({ max: 200 })),
+				process: opt(str({ max: 200 })),
+			}),
+		),
+		/** Removes a printer from the project (an owned one stays owned by this Pi). */
+		removePrinter: method(obj({ id: str() })),
+		/** Asks an owned printer for its whole status now. */
+		refresh: method(obj({ printer: WhichPrinter })),
+		/** Turns an owned printer's chamber light on or off. */
+		setLight: method(obj({ printer: WhichPrinter, on: bool() })),
+		/** An owned printer's newest camera picture (JPEG, base64) newer than `after` (ms), waiting a few seconds for one. */
+		snapshot: method(obj({ printer: WhichPrinter, after: opt(num()) }), CameraFrame),
 	},
 	ticks: {
 		read: {
 			label: messages.message("tickRead"),
-			gives: ["printer", "status", "refresh", "snapshot"],
+			gives: ["printers", "refresh", "snapshot", "profiles"],
 			atLeast: viewer,
 		},
 		light: { label: messages.message("tickLight"), gives: ["read", "setLight"], atLeast: participant },
-		edit: { label: messages.message("tickSetUp"), gives: ["light", "discover", "configure"], atLeast: editor },
+		edit: {
+			label: messages.message("tickSetUp"),
+			gives: ["light", "discover", "addPrinter", "updatePrinter", "removePrinter"],
+			atLeast: editor,
+		},
 	},
 });
 export type WorkshopId = IdOf<typeof WorkshopKind>;
@@ -219,6 +309,8 @@ export type SliceFilament = Static<typeof SliceFilament>;
 export const SliceInfo = obj({
 	status: oneOf("none", "slicing", "ok", "failed", "stale"),
 	error: str(),
+	/** The printer it was sliced for (its name then). */
+	printer: opt(str()),
 	/** The render revision it sliced. */
 	revision: int({ min: 0 }),
 	time: str(),
@@ -252,7 +344,16 @@ export const Presets = map(ParamValues);
 export const ModelInput = obj({
 	/** OpenSCAD source; none: a small starter. */
 	source: opt(str({ max: 1_000_000 })),
+	/** The project's 3D Printers thing it slices for. */
+	workshop: opt(str()),
 });
+
+/**
+ * The printer a model slices for: a project's 3D Printers thing and one of its printers (an entry's id); `""`: none
+ * picked yet (the first).
+ */
+export const ModelTarget = obj({ workshop: str(), printer: str() });
+export type ModelTarget = Static<typeof ModelTarget>;
 
 /** The model's files on This device (for the agents: they may put meshes there that the source `import()`s). */
 export const ModelFiles = obj({
@@ -284,6 +385,7 @@ export const ModelKind = printingPlugin.thing("model", {
 		values: ParamValues,
 		render: RenderInfo,
 		slice: SliceInfo,
+		target: ModelTarget,
 		pins: arr(Pin),
 		presets: Presets,
 	},
@@ -302,8 +404,13 @@ export const ModelKind = printingPlugin.thing("model", {
 		),
 		/** Marks a pin done (or not), or removes it. */
 		pinDone: method(obj({ id: str(), done: bool(), remove: opt(bool()) })),
-		/** Slices the newest render with the printer's profiles and loaded filaments. */
-		sliceNow: method(obj({}), SliceInfo),
+		/**
+		 * Slices the newest render for a printer (an entry's id or name) of a project's 3D Printers thing, with its
+		 * profiles and, an owned one's, its loaded filaments; left out: the model's target (the last one sliced for).
+		 */
+		sliceNow: method(obj({ workshop: opt(str()), printer: opt(str({ max: 200 })) }), SliceInfo),
+		/** Picks the printer the model slices for (everyone sees it): its plate in the view, whether the model fits. */
+		setTarget: method(ModelTarget),
 		/** Renders the source with the current values now; answers the render. */
 		renderNow: method(obj({}), RenderInfo),
 		/** Replaces exact text in the source (an agent's edit), then renders. */
@@ -317,8 +424,8 @@ export const ModelKind = printingPlugin.thing("model", {
 		/** A picture of the render from one side. */
 		picture: method(obj({ view: opt(oneOf("iso", "front", "back", "left", "right", "top", "bottom")) }), Picture),
 		/**
-		 * Chunk `index` of a file to download, base64: `project` (the Bambu Studio project, with the H3C's settings once
-		 * sliced) or `sliced` (the sliced `.gcode.3mf`, when the slice is current). Answers the file's name and its
+		 * Chunk `index` of a file to download, base64: `project` (the Bambu Studio project with the target printer's
+		 * settings) or `sliced` (the sliced `.gcode.3mf`, when the slice is current). Answers the file's name and its
 		 * chunk count too.
 		 */
 		download: method(
@@ -340,6 +447,7 @@ export const ModelKind = printingPlugin.thing("model", {
 				"values",
 				"render",
 				"slice",
+				"target",
 				"pins",
 				"presets",
 				"preview",
@@ -349,7 +457,7 @@ export const ModelKind = printingPlugin.thing("model", {
 		},
 		tune: {
 			label: messages.message("tickTune"),
-			gives: ["read", "setValues", "preset", "pin", "pinDone", "sliceNow", "download"],
+			gives: ["read", "setValues", "preset", "pin", "pinDone", "sliceNow", "setTarget", "download"],
 			atLeast: participant,
 		},
 		code: {

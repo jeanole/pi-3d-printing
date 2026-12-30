@@ -8,6 +8,7 @@
 		"bambu-lab",
 		"3d-printing"
 	],
+	"repository": "github:mitsuhiko/pi-3d-printing",
 	"type": "module",
 	"exports": {
 		"./contract": "./src/contract.ts"

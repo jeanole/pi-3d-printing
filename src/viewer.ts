@@ -1,10 +1,14 @@
-// The 3D view of a model: three.js on a canvas, Z up, the H3C's build plate (330 x 320 mm) with a 10 mm grid, the
+// The 3D view of a model: three.js on a canvas, Z up, the build plate of the printer it slices for with a 10 mm grid, the
 // model's colors as meshes, pins as markers with their numbers. Imperative: the view component makes one and feeds it.
 
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 
-export const PLATE = { x: 330, y: 320, z: 325 } as const;
+/** A build volume in mm. */
+export type Plate = { readonly x: number; readonly y: number; readonly z: number };
+
+/** The plate shown while the model has no printer: the H3C's. */
+export const DEFAULT_PLATE: Plate = { x: 330, y: 320, z: 325 };
 
 /** One color of the preview, as the server sends it (base64 little-endian float32 positions and uint32 indices). */
 export type PreviewPart = {
@@ -47,6 +51,8 @@ export class ModelViewer {
 	readonly #model = new THREE.Group();
 	readonly #pins = new THREE.Group();
 	readonly #labels: HTMLElement;
+	#plateGroup: THREE.Object3D;
+	#plateSize: Plate = DEFAULT_PLATE;
 	readonly #resize: ResizeObserver;
 	#pinLabels = new Map<string, HTMLButtonElement>();
 	#frame = 0;
@@ -84,7 +90,8 @@ export class ModelViewer {
 		const back = new THREE.DirectionalLight(0xffffff, 0.6);
 		back.position.set(-300, 250, 200);
 		this.#scene.add(back);
-		this.#scene.add(this.#plate());
+		this.#plateGroup = this.#plate(DEFAULT_PLATE);
+		this.#scene.add(this.#plateGroup);
 		this.#scene.add(this.#model);
 		this.#scene.add(this.#pins);
 
@@ -113,7 +120,22 @@ export class ModelViewer {
 		for (const label of this.#pinLabels.values()) label.remove();
 	}
 
-	#plate(): THREE.Object3D {
+	/** Shows `plate` as the build plate (and volume). */
+	setPlate(plate: Plate): void {
+		if (plate.x === this.#plateSize.x && plate.y === this.#plateSize.y && plate.z === this.#plateSize.z) return;
+		this.#scene.remove(this.#plateGroup);
+		this.#plateGroup.traverse((child) => {
+			if (child instanceof THREE.Mesh || child instanceof THREE.LineSegments) {
+				child.geometry.dispose();
+				(child.material as THREE.Material).dispose();
+			}
+		});
+		this.#plateGroup = this.#plate(plate);
+		this.#scene.add(this.#plateGroup);
+	}
+
+	#plate(PLATE: Plate): THREE.Object3D {
+		this.#plateSize = PLATE;
 		const group = new THREE.Group();
 		const base = new THREE.Mesh(
 			new THREE.PlaneGeometry(PLATE.x, PLATE.y),

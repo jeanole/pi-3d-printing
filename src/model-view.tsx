@@ -13,16 +13,39 @@ import {
 	useCollabText,
 	useErrorText,
 	useMessages,
+	useThing,
+	useThings,
 } from "@earendil-works/pi-roam/v1/web";
 import { usePreference } from "@earendil-works/pi-roam/v1/web/preferences";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { ModelKind, ParamDef, Pin } from "./contract.ts";
-import { ModelSource, PreviewAbove } from "./contract.ts";
+import type { ModelKind, ModelTarget, ParamDef, Pin, ProjectPrinter, WorkshopId } from "./contract.ts";
+import { ModelSource, PreviewAbove, WorkshopKind } from "./contract.ts";
 import { messages } from "./messages.ts";
 import styles from "./printing.module.css";
-import { ModelViewer, type Picked, type Preview } from "./viewer.ts";
+import { DEFAULT_PLATE, ModelViewer, type Picked, type Preview } from "./viewer.ts";
 
-export const MODEL_READ = ["params", "values", "render", "slice", "pins", "presets"] as const;
+export const MODEL_READ = ["params", "values", "render", "slice", "target", "pins", "presets"] as const;
+
+const PRINTERS_READ = ["printers"] as const;
+
+/** The printers the model may slice for, and the one it slices for. */
+type PrinterChoice = {
+	/** The 3D Printers thing: the model's target's, else the nearest one (its project's). */
+	readonly workshop: string | undefined;
+	readonly printers: readonly ProjectPrinter[];
+	readonly selected: ProjectPrinter | undefined;
+};
+
+/** The project's printers as seen from `workspace`, and the one `target` names (else the first owned one). */
+function usePrinterChoice(workspace: Props["workspace"], target: ModelTarget): PrinterChoice {
+	const found = useThings(workspace, { kind: WorkshopKind });
+	const rows = found.kind === "ready" ? found.rows : [];
+	const workshop = target.workshop || rows[rows.length - 1]?.thing;
+	const hold = useThing(WorkshopKind, workspace, workshop as WorkshopId | undefined, PRINTERS_READ);
+	const printers = hold.kind === "ready" ? hold.held.data.printers : [];
+	const selected = printers.find((p) => p.id === target.printer) ?? printers.find((p) => p.owned) ?? printers[0];
+	return { workshop, printers, selected };
+}
 
 type Props = ThingViewProps<typeof ModelKind, typeof MODEL_READ>;
 
@@ -66,9 +89,11 @@ function RenderStatus({ render }: { readonly render: Props["held"]["data"]["rend
 }
 
 /** The 3D view and the side panel. */
-function ModelPane({ held }: Props) {
+function ModelPane({ held, workspace }: Props) {
 	const { t } = useMessages(messages);
-	const { render, pins } = held.data;
+	const { render, pins, target } = held.data;
+	const choice = usePrinterChoice(workspace, target);
+	const volume = choice.selected?.volume;
 	const [above, setAbove] = usePreference(PreviewAbove);
 	const layout = useAction(held);
 	const host = useRef<HTMLDivElement>(null);
@@ -91,6 +116,12 @@ function ModelPane({ held }: Props) {
 			viewer.current = undefined;
 		};
 	}, []);
+
+	// The plate of the printer it slices for.
+	useEffect(() => {
+		const [x, y, z] = volume ?? [];
+		viewer.current?.setPlate(x !== undefined && y !== undefined && z !== undefined ? { x, y, z } : DEFAULT_PLATE);
+	}, [volume]);
 
 	useEffect(() => {
 		const v = viewer.current;
@@ -214,7 +245,7 @@ function ModelPane({ held }: Props) {
 			<aside className={styles.side}>
 				<ErrorLine text={layout.error} />
 				<Parameters held={held} />
-				<Slice held={held} />
+				<Slice held={held} choice={choice} />
 				<Pins held={held} numbered={numbered} />
 				<Presets held={held} />
 				<Notes held={held} />
@@ -528,16 +559,23 @@ function TextBox({
 	);
 }
 
-function Slice({ held }: { readonly held: Props["held"] }) {
+function Slice({ held, choice }: { readonly held: Props["held"]; readonly choice: PrinterChoice }) {
 	const { t } = useMessages(messages);
 	const { slice, render } = held.data;
 	const tune = held.can.tune;
 	const code = held.can.code;
 	const action = useAction(held);
+	const pick = useAction(held);
 	const studio = useAction(held);
 	const download = useAction(held);
 	const downloadSliced = useAction(held);
 	const stale = slice.status === "stale" || (slice.status === "ok" && slice.revision !== render.revision);
+	const { workshop, printers, selected } = choice;
+	const fits =
+		selected === undefined ||
+		selected.volume.length !== 3 ||
+		render.size.length !== 3 ||
+		render.size.every((s, k) => s <= (selected.volume[k] ?? Number.POSITIVE_INFINITY) + 0.001);
 	return (
 		<section className={styles.section}>
 			<div className={styles.sectionHead}>
@@ -547,8 +585,17 @@ function Slice({ held }: { readonly held: Props["held"] }) {
 						<Button
 							density="compact"
 							pending={action.pending || slice.status === "slicing"}
-							disabled={render.status !== "ok"}
-							onClick={() => void action.run((ctx) => tune.sliceNow({}, ctx))}
+							disabled={render.status !== "ok" || selected === undefined}
+							onClick={() =>
+								void action.run((ctx) =>
+									tune.sliceNow(
+										workshop !== undefined && selected !== undefined
+											? { workshop, printer: selected.id }
+											: {},
+										ctx,
+									),
+								)
+							}
 						>
 							{t("slice")}
 						</Button>
@@ -587,26 +634,62 @@ function Slice({ held }: { readonly held: Props["held"] }) {
 					) : null}
 				</div>
 			</div>
+			{printers.length > 0 ? (
+				<label className={styles.printerPick}>
+					<span>{t("sliceFor")}</span>
+					<select
+						className={styles.text}
+						value={selected?.id ?? ""}
+						disabled={tune === undefined || pick.pending}
+						onChange={(event) => {
+							const printer = event.target.value;
+							if (tune !== undefined && workshop !== undefined)
+								void pick.run((ctx) => tune.setTarget({ workshop, printer }, ctx));
+						}}
+					>
+						{printers.map((p) => (
+							<option key={p.id} value={p.id}>
+								{`${p.name}${p.volume.length === 3 ? ` · ${p.volume.join(" × ")} mm` : ""}`}
+							</option>
+						))}
+					</select>
+				</label>
+			) : (
+				<Text className={styles.muted}>{t("noPrinters")}</Text>
+			)}
+			{selected !== undefined && render.status === "ok" && !fits ? (
+				<Text className={styles.bad}>{t("tooBigFor", selected.name)}</Text>
+			) : null}
 			{slice.status === "slicing" ? <Text className={styles.muted}>{t("slicing")}</Text> : null}
 			{slice.status === "failed" ? (
 				<Text className={styles.bad}>{`${t("sliceFailed")}: ${slice.error}`}</Text>
 			) : null}
 			{(slice.status === "ok" || slice.status === "stale") && slice.time !== "" ? (
 				<div className={stale ? styles.stale : undefined}>
-					<div className={styles.sliceHead}>{t("sliceResult", slice.time, Math.round(slice.grams))}</div>
+					<div className={styles.sliceHead}>
+						{t("sliceResult", slice.time, Math.round(slice.grams))}
+						{slice.printer ? ` ${t("slicedFor", slice.printer)}` : ""}
+					</div>
 					{stale ? <Text className={styles.muted}>{t("sliceStale")}</Text> : null}
 					<ul className={styles.filaments}>
 						{slice.filaments.map((f) => (
 							<li key={String(f.filament)}>
 								<span className={styles.swatch} style={{ background: f.color }} />
-								<span>{f.slot !== "" ? `${f.slot} · ${f.material}` : f.profile.replace(" @BBL H3C", "")}</span>
+								<span>{f.slot !== "" ? `${f.slot} · ${f.material}` : f.profile.replace(/ @.*$/, "")}</span>
 								<span className={styles.grams}>{`${Math.round(f.grams * 10) / 10} g`}</span>
 							</li>
 						))}
 					</ul>
+					{slice.warnings.length > 0 ? (
+						<ul className={styles.notes}>
+							{slice.warnings.map((w) => (
+								<li key={w}>{w}</li>
+							))}
+						</ul>
+					) : null}
 				</div>
 			) : null}
-			<ErrorLine text={action.error ?? studio.error ?? download.error ?? downloadSliced.error} />
+			<ErrorLine text={action.error ?? pick.error ?? studio.error ?? download.error ?? downloadSliced.error} />
 		</section>
 	);
 }

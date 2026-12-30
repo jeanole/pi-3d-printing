@@ -1,10 +1,17 @@
 # 3D Printing
 
-3D modelling and printing for a Bambu Lab printer (built for the H3C), done together in a Pi Roam session. People and
-the agent share parametric OpenSCAD models with a live 3D view and sliders, slice them with Bambu Studio, and see the
-printer's live status.
+3D modelling and printing for Bambu Lab printers, done together in a Pi Roam session. People and the agent share
+parametric OpenSCAD models with a live 3D view and sliders, slice them with Bambu Studio for any of the project's
+printers, and see the live status of the printers this Pi owns.
 
-![A model in the 3D Printing plugin: the live 3D view of a knitted koala and its parameters](docs/screenshots/model.png)
+> [!WARNING]
+> This plugin is macOS only for now and mostly untested. It expects Bambu Studio in `/Applications` and reads its
+> settings from `~/Library/Application Support/BambuStudio`. It has been used with one H3C; slicing for other
+> Bambu Lab printers was tried from the command line only.
+
+![A board game kit in the 3D Printing plugin: the chat beside the model's six petals and 24 marbles on one plate, with its parameters](docs/screenshots/plates.png)
+
+![The same model with its Output parameter set to Exploded: the storage case with every part stacked inside](docs/screenshots/exploded.png)
 
 ## What it adds
 
@@ -12,18 +19,24 @@ printer's live status.
   - **OpenSCAD source** that people and the agent edit at the same time (the Source tab).
   - **Parameters**, declared with OpenSCAD's customizer comments. Everyone sees the same sliders: when one person
     moves a value, it changes for everyone, the agent included.
-  - **A live 3D view** on the 330 × 320 mm build plate. The server renders the model after every change; colors come
-    from `color()`.
+  - **A live 3D view** on the build plate of the printer it slices for. The server renders the model after every
+    change; colors come from `color()`.
   - **Pins**: click a point on the model and write a note. It goes to the session's agent as your message.
   - **Presets**: saved sets of values ("Leo's version").
-  - **Slice**: Bambu Studio's command line with the H3C profiles. Each color goes on the loaded filament closest in
-    color, with that filament's profile (PLA Matte, PETG, …). It reports time, layers and grams per filament.
-  - **Download 3MF** and **Open in Bambu Studio**: the project with the printer's settings in it, where a person
-    presses Print.
-- **3D Printer** (`mitsuhiko.printing.workshop`): put one in a project. It holds the printer and its live status:
-  the job, progress, temperatures, the camera, and the filaments loaded in the 9 slots. On first use the plugin finds
-  the printer on the network and reads its LAN access code from Bambu Studio's settings on this computer. An Admin
-  can pick another printer or type in an access code.
+  - **Slice**: pick one of the project's printers, then Bambu Studio's command line slices with its profiles. Each
+    color goes on the loaded filament closest in color (an owned printer's), with that filament's profile for the
+    printer (PLA Matte, PETG, …). It reports time, layers and grams per filament, and whether the model fits.
+  - **Download 3MF** and **Open in Bambu Studio**: the project with the picked printer's settings in it, where a
+    person presses Print.
+- **3D Printers** (`mitsuhiko.printing.workshop`): put one in a project. It holds the project's printers, each bound
+  to a Bambu Studio printer profile (any Bambu Lab model and nozzle: A1 mini, P1S, X1C, H2D, H3C, …):
+  - **Printers this Pi owns**, with their live status: the job, progress, temperatures, the camera, and the loaded
+    filaments. They belong to the Pi: each project picks from them (or from the printers answering on the network),
+    so one printer can serve several projects. The plugin reads a printer's LAN access code from Bambu Studio's
+    settings on this computer, or takes a typed one. On first use it finds the first printer Bambu Studio knows.
+  - **Profiles alone**, for a printer elsewhere (a friend's, the library's): slice for it, print it there.
+
+  An Editor adds, renames, changes and removes printers. A project never changed shows every printer the Pi owns.
 
 ## For agents
 
@@ -33,20 +46,20 @@ The `mitsuhiko__printing__model` and `mitsuhiko__printing__workshop` namespaces.
 - `make`, `read`, `edit`, `write`
 - `set`: parameter values, as people's sliders set them
 - `look`: pictures of the model from chosen sides
-- `slice`, `studio`
+- `slice` (for a `printer` of the project), `studio`
 - `pins`, `pin-done`
 - `import`: an STL or 3MF on this computer
 
-Show a model with `pi__things__workspace__open`. What `look` gives the agent:
+and on the 3D Printers: `status`, `camera`, `light`, `profiles`, `add-printer`, `remove-printer`.
 
-![The koala as the agent sees it with look: a shaded picture with outlines](docs/screenshots/look.png)
+Show a model with `pi__things__workspace__open`.
 
 ## What it needs
 
 - **Node**, which Pi Roam runs on. OpenSCAD comes with the plugin (its WebAssembly build); nothing else to install
   for modelling.
-- **Bambu Studio** (`/Applications/BambuStudio.app`) for slicing and opening projects, and for the printer's access
-  code.
+- **Bambu Studio** (`/Applications/BambuStudio.app`) for slicing and opening projects, its printer profiles, and the
+  printers' access codes.
 - **ffmpeg** for the live camera view only (the printer streams H.264 over RTSPS).
 
 ## Model markers
@@ -76,8 +89,11 @@ A model's source can ask for more than one painted mesh with `echo()` lines the 
 - Fonts: Liberation Sans, Serif and Mono (OpenSCAD's defaults) come along in `vendor/openscad/fonts`; a source that
   names a `font` also gets the computer's fonts. Libraries in `~/Documents/OpenSCAD/libraries` and `OPENSCADPATH` can
   be included.
-- Model files live in `~/.local/share/pi-3d-printing/models/<id>/`; the printer setup is in
-  `~/.local/share/pi-3d-printing/printer.json`.
+- Printer profiles, build volumes and filament profiles come from Bambu Studio's own profiles
+  (`src/toolkit/profiles.ts`). Settling a project for a printer puts its plates on that printer's bed and its prime
+  tower where every nozzle reaches.
+- Model files live in `~/.local/share/pi-3d-printing/models/<id>/`; the printers this Pi owns are in
+  `~/.local/share/pi-3d-printing/printers.json` (the first version's `printer.json` is read once).
 - Printer status comes from the printer's local MQTT (port 8883), read only. In cloud mode the printer accepts no
   control commands from here, so printing happens in Bambu Studio.
 

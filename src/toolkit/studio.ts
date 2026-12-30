@@ -1,21 +1,21 @@
-// Bambu Studio's part, through its command line: the H3C's settings put into a project (each color on the loaded
-// filament nearest to it), and slicing it (time, layers, grams per filament, the sliced 3MF).
+// Bambu Studio's part, through its command line: a printer's settings put into a project (each color on the loaded
+// filament nearest to it, the plates where that printer's bed is), and slicing it (time, layers, grams per filament,
+// the sliced 3MF).
 
 import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { hexToRgb, MAX_FILAMENTS } from "./mesh.ts";
+import { indexProfiles, type Machine, machineNamed, type Profile, resolve } from "./profiles.ts";
 import { writeAtomic } from "./project.ts";
 import { readZip, writeZip } from "./zip.ts";
 
 const STUDIO = process.env.PRINTING_STUDIO ?? "/Applications/BambuStudio.app/Contents/MacOS/BambuStudio";
-const PROFILES = process.env.PRINTING_PROFILES ?? "/Applications/BambuStudio.app/Contents/Resources/profiles/BBL";
-const MACHINE = process.env.PRINTING_MACHINE ?? "Bambu Lab H3C 0.4 nozzle";
-const PROCESS = process.env.PRINTING_PROCESS ?? "0.20mm Standard @BBL H3C";
-const PRINTER_SUFFIX = "@BBL H3C";
-const DEFAULT_FILAMENT = `Bambu PLA Basic ${PRINTER_SUFFIX}`;
 const BED = "Textured PEI Plate";
+
+/** What to slice for: a machine profile and a print profile of Bambu Studio's (`""`: the machine's default). */
+export type Target = { readonly machine: string; readonly process: string };
 
 /** A filament slot of the printer, as the printer's status reports it. */
 export type Tray = {
@@ -46,54 +46,41 @@ export class Fail extends Error {
 	}
 }
 
-type Profile = Record<string, unknown>;
-
-const indexes = new Map<string, Promise<Map<string, Profile>>>();
-
-/** Bambu Studio's profiles of `kind` (machine, process, filament) by name, read once. */
-function indexProfiles(kind: string): Promise<Map<string, Profile>> {
-	let found = indexes.get(kind);
-	if (!found) {
-		found = (async () => {
-			const dir = path.join(PROFILES, kind);
-			const names = (await readdir(dir, { recursive: true })).filter((n) => n.endsWith(".json")).sort();
-			const index = new Map<string, Profile>();
-			for (const name of names) {
-				try {
-					const d = JSON.parse(await readFile(path.join(dir, name), "utf8")) as Profile;
-					if (typeof d.name === "string") index.set(d.name, d);
-				} catch {}
-			}
-			return index;
-		})();
-		found.catch(() => indexes.delete(kind));
-		indexes.set(kind, found);
-	}
-	return found;
-}
-
-/** Profile `name` with what it inherits. */
-function resolve(index: Map<string, Profile>, name: string): Profile {
-	const d = index.get(name);
-	if (!d) throw new Error(`Bambu Studio has no profile "${name}"`);
-	const base = typeof d.inherits === "string" && d.inherits ? resolve(index, d.inherits) : {};
-	const merged: Profile = { ...base, ...d };
-	delete merged.inherits;
-	return merged;
-}
-
 function colorDistance(a: string, b: string): number {
 	const x = hexToRgb(a);
 	const y = hexToRgb(b);
 	return Math.hypot(x[0] - y[0], x[1] - y[1], x[2] - y[2]);
 }
 
-/** The loaded tray nearest in color (its material's H3C profile), or PLA Basic in that color. */
-function pickFilament(
+const compatibles = new Map<string, Promise<string[]>>();
+
+/** The filament profiles made for `machine`, by name. */
+function filamentsFor(index: Map<string, Profile>, machine: string): Promise<string[]> {
+	let found = compatibles.get(machine);
+	if (!found) {
+		found = Promise.resolve(
+			[...index.keys()].filter((name) => {
+				if (index.get(name)?.instantiation !== "true") return false;
+				try {
+					const printers = resolve(index, name).compatible_printers;
+					return Array.isArray(printers) && printers.includes(machine);
+				} catch {
+					return false;
+				}
+			}),
+		);
+		compatibles.set(machine, found);
+	}
+	return found;
+}
+
+/** The loaded tray nearest in color (its material's profile for `machine`), or the machine's default filament. */
+async function pickFilament(
 	index: Map<string, Profile>,
+	machine: Machine,
 	color: string,
 	trays: readonly Tray[],
-): Omit<Chosen, "color" | "filament"> {
+): Promise<Omit<Chosen, "color" | "filament">> {
 	let best: { d: number; t: Tray } | null = null;
 	for (const t of trays) {
 		if (!t.color) continue;
@@ -104,22 +91,81 @@ function pickFilament(
 		const t = best.t;
 		let profile: string | null = null;
 		if (t.profile) {
-			// The printer's profiles inherit their filament id from a base profile.
-			for (const name of index.keys()) {
-				if (name.endsWith(PRINTER_SUFFIX) && resolve(index, name).filament_id === t.profile) {
+			// The machine's profiles inherit their filament id from a base profile.
+			for (const name of await filamentsFor(index, machine.machine)) {
+				if (resolve(index, name).filament_id === t.profile) {
 					profile = name;
 					break;
 				}
 			}
 		}
 		return {
-			profile: profile ?? DEFAULT_FILAMENT,
+			profile: profile ?? machine.filament,
 			slot: t.slot ?? null,
 			material: t.material ?? null,
 			trayColor: t.color ?? null,
 		};
 	}
-	return { profile: DEFAULT_FILAMENT, slot: null, material: "PLA", trayColor: null };
+	return { profile: machine.filament, slot: null, material: "PLA", trayColor: null };
+}
+
+/**
+ * `model` (a project's `3D/3dmodel.model`) with its plates where `machine`'s beds are: Bambu Studio lays out its beds
+ * in a square grid with 20% gaps, each object in the middle of its bed.
+ */
+function placed(model: string, machine: Machine): string {
+	const count = (model.match(/<item\b/g) ?? []).length;
+	const cols = Math.ceil(Math.sqrt(Math.max(1, count)));
+	const [x0, y0, x1, y1] = machine.area;
+	const w = x1 - x0;
+	const d = y1 - y0;
+	let i = 0;
+	return model.replace(
+		/(<item\b[^>]*\btransform="1 0 0 0 1 0 0 0 1 )[-\d.e+]+ [-\d.e+]+( [-\d.e+]+")/g,
+		(_m, a, b) => {
+			const col = i % cols;
+			const row = Math.floor(i / cols);
+			i++;
+			return `${a}${x0 + w * (0.5 + 1.2 * col)} ${y0 + d * (0.5 - 1.2 * row)}${b}`;
+		},
+	);
+}
+
+/**
+ * Puts the prime tower where `machine` can print it. Bambu Studio's command line keeps its default place, made for a
+ * 256 mm bed with one nozzle (x = 15, y = 220): kept when it is on the bed of a printer with one nozzle, else the place
+ * Bambu Studio's window uses (a fraction of the bed), pulled inside the part of the bed every nozzle reaches.
+ */
+function towerOnBed(settings: Record<string, unknown>, machine: Machine): void {
+	const width = Number(settings.prime_tower_width) || 35;
+	const margin = 15;
+	const [x0, y0, x1, y1] = machine.area;
+	const [r0, s0, r1, s1] = machine.reach;
+	const twoNozzles = r0 !== x0 || s0 !== y0 || r1 !== x1 || s1 !== y1;
+	const inside = (n: number, lo: number, hi: number) => n >= lo + 5 && n + width + margin <= hi;
+	const clamp = (n: number, lo: number, hi: number) => Math.min(Math.max(n, lo + margin), hi - width - margin);
+	const place = (value: unknown, axis: 0 | 1) => {
+		const n = Number(value);
+		const [lo, hi, rlo, rhi] = axis === 0 ? [x0, x1, r0, r1] : [y0, y1, s0, s1];
+		if (!twoNozzles && Number.isFinite(n) && inside(n, lo, hi)) return String(n);
+		return String(Math.round(clamp(lo + machine.tower[axis] * (hi - lo), rlo, rhi)));
+	};
+	for (const [key, axis] of [
+		["wipe_tower_x", 0],
+		["wipe_tower_y", 1],
+	] as const) {
+		const value = settings[key];
+		if (Array.isArray(value)) settings[key] = value.map((v) => place(v, axis));
+	}
+}
+
+/** A warning when the model has more colors than the printer has filaments loaded (none for a printer not known). */
+function slotWarning(chosen: readonly Chosen[], trays: readonly Tray[]): string[] {
+	const loaded = trays.filter((t) => t.color).length;
+	const colors = chosen.filter((c) => c.grams !== 0).length;
+	return loaded > 0 && colors > loaded
+		? [`The model has ${colors} colors, the printer ${loaded} filaments loaded: some colors need a filament change`]
+		: [];
 }
 
 /** A 20 mm cube as a binary STL: what Bambu Studio slices to write out the settings it would use. */
@@ -178,11 +224,17 @@ const plateCount = (zip: Map<string, Buffer>) =>
 	).length;
 
 /**
- * Writes `ready`: `project` with the H3C machine, process and filament settings (each color on the loaded filament
+ * Writes `ready`: `project` with `target`'s machine, process and filament settings (each color on the loaded filament
  * nearest to it) in its `Metadata/project_settings.config`, so Bambu Studio opens it as a whole project rather than
  * geometry only. Answers the filaments chosen. `prof` is the folder for the profiles handed to Bambu Studio.
  */
-async function settleInto(project: string, ready: string, trays: readonly Tray[], prof: string): Promise<Chosen[]> {
+async function settleInto(
+	project: string,
+	ready: string,
+	target: Target,
+	trays: readonly Tray[],
+	prof: string,
+): Promise<Chosen[]> {
 	const preview = JSON.parse(await readFile(path.join(path.dirname(project), "preview.json"), "utf8")) as {
 		parts: { color: string; filament: number }[];
 	};
@@ -193,8 +245,9 @@ async function settleInto(project: string, ready: string, trays: readonly Tray[]
 		indexProfiles("filament"),
 	]);
 	await mkdir(prof, { recursive: true });
-	const m = resolve(machines, MACHINE);
-	const p = resolve(processes, PROCESS);
+	const machine = await machineNamed(target.machine);
+	const m = resolve(machines, machine.machine);
+	const p = resolve(processes, target.process || machine.process);
 	p.curr_bed_type = BED;
 	m.from = "system";
 	p.from = "system";
@@ -203,7 +256,7 @@ async function settleInto(project: string, ready: string, trays: readonly Tray[]
 	const chosen: Chosen[] = [];
 	const files: string[] = [];
 	for (const e of [...palette].sort((a, b) => a.filament - b.filament)) {
-		const pick = pickFilament(filaments, e.color, trays);
+		const pick = await pickFilament(filaments, machine, e.color, trays);
 		const f = resolve(filaments, pick.profile);
 		f.filament_colour = [e.color];
 		f.from = "system";
@@ -233,21 +286,22 @@ async function settleInto(project: string, ready: string, trays: readonly Tray[]
 			600_000,
 		);
 		const template = await readFile(path.join(tmp, "template.3mf")).catch(() => {
-			throw new Fail("Bambu Studio could not prepare the H3C settings", { log: log.slice(-3000) });
+			throw new Fail("Bambu Studio could not prepare the printer's settings", { log: log.slice(-3000) });
 		});
 		const settings = JSON.parse(
 			(readZip(template).get("Metadata/project_settings.config") as Buffer).toString("utf8"),
 		) as Record<string, unknown>;
 		settings.curr_bed_type = BED;
+		towerOnBed(settings, machine);
 		const source = readZip(await readFile(project));
 		const count = plateCount(source);
 		for (const key of ["wipe_tower_x", "wipe_tower_y"]) {
 			const value = settings[key];
 			if (count > 1 && Array.isArray(value) && value.length) settings[key] = new Array(count).fill(value[0]);
 		}
-		const entries: [string, string | Buffer][] = [...source].filter(
-			([name]) => name !== "Metadata/project_settings.config",
-		);
+		const entries: [string, string | Buffer][] = [...source]
+			.filter(([name]) => name !== "Metadata/project_settings.config")
+			.map(([name, data]) => [name, name === "3D/3dmodel.model" ? placed(data.toString("utf8"), machine) : data]);
 		entries.push(["Metadata/project_settings.config", JSON.stringify(settings, null, 1)]);
 		await writeAtomic(ready, writeZip(entries));
 	} finally {
@@ -256,24 +310,24 @@ async function settleInto(project: string, ready: string, trays: readonly Tray[]
 	return chosen;
 }
 
-/** The project with the H3C settings and filaments in it, unsliced (what Bambu Studio opens as a whole project). */
-export async function settle(project: string, ready: string, trays: readonly Tray[]) {
+/** The project with `target`'s settings and filaments in it, unsliced (what Bambu Studio opens as a whole project). */
+export async function settle(project: string, ready: string, target: Target, trays: readonly Tray[]) {
 	await mkdir(path.dirname(ready), { recursive: true });
 	const prof = await mkdtemp(path.join(tmpdir(), "pi-printing-profiles-"));
 	try {
-		const chosen = await settleInto(project, ready, trays, prof);
+		const chosen = await settleInto(project, ready, target, trays, prof);
 		return { project: ready, filaments: chosen };
 	} finally {
 		await rm(prof, { recursive: true, force: true });
 	}
 }
 
-/** Slices the project with the H3C profiles in `out`: time, layers, grams per filament, the sliced 3MF. */
-export async function slice(project: string, out: string, trays: readonly Tray[]) {
+/** Slices the project with `target`'s profiles in `out`: time, layers, grams per filament, the sliced 3MF. */
+export async function slice(project: string, out: string, target: Target, trays: readonly Tray[]) {
 	await rm(out, { recursive: true, force: true });
 	await mkdir(out, { recursive: true });
-	const ready = path.join(out, "project_h3c.3mf");
-	const chosen = await settleInto(project, ready, trays, path.join(out, "profiles"));
+	const ready = path.join(out, "project.3mf");
+	const chosen = await settleInto(project, ready, target, trays, path.join(out, "profiles"));
 	const sliced = path.join(out, "sliced");
 	await mkdir(sliced);
 	const log = await studio(
@@ -341,6 +395,6 @@ export async function slice(project: string, out: string, trays: readonly Tray[]
 		filaments: used.length ? used : chosen,
 		project: ready,
 		gcode3mf: path.join(sliced, "sliced.gcode.3mf"),
-		warnings: (log.match(/\[warning\][^\n]*/gi) ?? []).slice(0, 10),
+		warnings: [...slotWarning(chosen, trays), ...(log.match(/\[warning\][^\n]*/gi) ?? []).slice(0, 10)],
 	};
 }

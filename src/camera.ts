@@ -5,6 +5,11 @@
 import { type ChildProcess, spawn } from "node:child_process";
 
 const IDLE_MS = 20_000;
+/** How long a stream may run without a frame before the camera says the printer sends no video. */
+const SILENT_MS = 15_000;
+const SILENT =
+	"The printer accepts the camera stream but sends no video. Turn LAN Only Liveview off and on on its screen, " +
+	"or restart it after the print";
 const PATH = [process.env.PATH ?? "", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"].join(":");
 
 export type Frame = { readonly jpeg: Buffer; readonly at: number };
@@ -76,6 +81,11 @@ export class Camera {
 			{ env: { ...process.env, PATH }, stdio: ["ignore", "pipe", "pipe"] },
 		);
 		this.#process = child;
+		const started = Date.now();
+		const silent = setTimeout(() => {
+			if (this.#process === child && (this.#frame === undefined || this.#frame.at < started)) this.#problem = SILENT;
+		}, SILENT_MS);
+		child.on("exit", () => clearTimeout(silent));
 		let buffer = Buffer.alloc(0);
 		child.stdout?.on("data", (data: Buffer) => {
 			buffer = Buffer.concat([buffer, data]);
@@ -93,6 +103,7 @@ export class Camera {
 				const frame = { jpeg: Buffer.from(buffer.subarray(start, end + 2)), at: Date.now() };
 				buffer = buffer.subarray(end + 2);
 				this.#frame = frame;
+				this.#problem = "";
 				const waiting = this.#waiting;
 				this.#waiting = [];
 				for (const done of waiting) done(frame);

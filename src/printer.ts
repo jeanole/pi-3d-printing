@@ -1,13 +1,14 @@
-// The printer on the server: one per Pi (`Printer`, a local object), talking to a Bambu Lab printer on the local
-// network over its MQTT (TLS, port 8883, user `bblp`, the LAN access code), which reports its status and takes a
-// `pushall` asking for all of it. Status only: a printer in cloud mode takes no control commands from here, and none
-// are sent. The access code is read from Bambu Studio's settings on this computer (it keeps one per printer it saw),
-// unless one was typed in. The setup is kept in a small file of the plugin's folder in the user's data.
+// The printers this Pi owns, on the server: one object per Pi (`Printers`, a local object), talking to each Bambu Lab
+// printer on the local network over its MQTT (TLS, port 8883, user `bblp`, the LAN access code), which reports its
+// status and takes a `pushall` asking for all of it. Status only, but for the chamber light: a printer in cloud mode
+// takes no control commands from here. An access code is read from Bambu Studio's settings on this computer (it keeps
+// one per printer it saw), unless one was typed in. The printers are kept in a small file of the plugin's folder in the
+// user's data; projects pick from them (the workshop's lineup).
 //
 // Printers announce themselves by SSDP-like broadcasts on UDP 2021; `discover` listens for a few seconds.
 
 import dgram from "node:dgram";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import {
@@ -22,30 +23,41 @@ import {
 	str,
 } from "@earendil-works/pi-roam/v1";
 import { Camera } from "./camera.ts";
-import { CameraFrame, FoundPrinter, PrinterConfig, PrinterStatus, type Tray } from "./contract.ts";
+import {
+	CameraFrame,
+	FoundPrinter,
+	OwnedPrinter,
+	type PrinterConfig,
+	type PrinterStatus,
+	type Tray,
+} from "./contract.ts";
 import { MqttClient } from "./mqtt.ts";
 import { DATA_DIR, ensureDir } from "./paths.ts";
 import { printingPlugin } from "./plugin.ts";
+import { machineFor } from "./toolkit/index.ts";
 
-/** The one printer of this Pi: its setup, its live status, and the ways to find and set one up. */
-export const Printer = printingPlugin.local("printer", {
+/** The printers this Pi owns: their setup and live status, and the ways to find more and own them. */
+export const Printers = printingPlugin.local("printers", {
 	version: 1,
 	params: {},
 	members: {
-		config: PrinterConfig,
-		status: PrinterStatus,
+		/** The owned printers; `loaded` once the saved ones are read. */
+		owned: obj({ loaded: boolSchema(), printers: arr(OwnedPrinter) }),
 		discover: method(obj({}), arr(FoundPrinter)),
-		configure: method(obj({ host: str(), serial: str(), accessCode: opt(str()) })),
-		refresh: method(),
-		snapshot: method(obj({ after: opt(numSchema()) }), CameraFrame),
-		setLight: method(obj({ on: boolSchema() })),
+		/** Owns the printer at `host` with `serial` (again: its new address or access code); answers its setup. */
+		own: method(obj({ host: str(), serial: str(), accessCode: opt(str()) }), OwnedPrinter),
+		refresh: method(obj({ serial: str() })),
+		snapshot: method(obj({ serial: str(), after: opt(numSchema()) }), CameraFrame),
+		setLight: method(obj({ serial: str(), on: boolSchema() })),
 	},
 });
 
-/** What is kept on disk. */
+/** What is kept on disk of an owned printer. */
 type Saved = { host: string; serial: string; name: string; model: string; accessCode?: string };
 
-const SAVED = path.join(DATA_DIR, "printer.json");
+const SAVED = path.join(DATA_DIR, "printers.json");
+/** Where the one printer of the plugin's first version was kept. */
+const LEGACY = path.join(DATA_DIR, "printer.json");
 const STUDIO_CONF = path.join(homedir(), "Library", "Application Support", "BambuStudio", "BambuStudio.conf");
 
 export const OFFLINE: PrinterStatus = {
@@ -66,10 +78,9 @@ export const OFFLINE: PrinterStatus = {
 	light: false,
 	camera: false,
 	alerts: [],
+	nozzleDiameter: "",
 	updatedAt: 0 as PrinterStatus["updatedAt"],
 };
-
-const NO_CONFIG: PrinterConfig = { host: "", serial: "", name: "", model: "", code: "none" };
 
 /** Bambu Studio's access codes by serial, read now (it rewrites the file as it runs). */
 export async function studioCodes(): Promise<Record<string, string>> {
@@ -134,108 +145,224 @@ function modelName(code: string): string {
 	return names[code] ?? code;
 }
 
-/** Serves `Printer` on `host`. */
-export function servePrinter(host: FacetHost<PiRoamPrincipal>): void {
-	host.serve(Printer, (_params, self) => {
-		const config = self.writable<PrinterConfig>(NO_CONFIG);
-		const status = self.writable<PrinterStatus>(OFFLINE);
-		let saved: Saved | undefined;
-		let client: MqttClient | undefined;
-		let raw: Record<string, unknown> = {};
-		let ended = false;
-		let flush: ReturnType<typeof setTimeout> | undefined;
-		const camera = new Camera();
-		let code = "";
+/** One owned printer's connection: its MQTT client, its merged report, its camera. */
+class Connection {
+	readonly saved: Saved;
+	config: PrinterConfig;
+	status: PrinterStatus = OFFLINE;
+	readonly camera = new Camera();
+	#client: MqttClient | undefined;
+	#raw: Record<string, unknown> = {};
+	#code = "";
+	#flush: ReturnType<typeof setTimeout> | undefined;
+	#ended = false;
+	readonly #changed: () => void;
 
-		const publish = () => {
-			if (flush !== undefined) return;
-			flush = setTimeout(() => {
-				flush = undefined;
-				if (ended) return;
-				status.set(statusOf(raw, status.value));
-				const ipcam = isObject(raw.ipcam) ? raw.ipcam : undefined;
-				const url = text(ipcam?.rtsp_url);
-				camera.set(url.startsWith("rtsp") ? url.replace("://", `://bblp:${encodeURIComponent(code)}@`) : "");
-			}, 250);
+	constructor(saved: Saved, changed: () => void) {
+		this.saved = saved;
+		this.#changed = changed;
+		this.config = {
+			host: saved.host,
+			serial: saved.serial,
+			name: saved.name,
+			model: saved.model,
+			code: "none",
+			machine: "",
+			volume: [],
 		};
+	}
 
-		const disconnect = () => {
-			client?.end();
-			client = undefined;
-			raw = {};
+	#set(status: PrinterStatus): void {
+		this.status = status;
+		this.#changed();
+	}
+
+	#publish(): void {
+		if (this.#flush !== undefined) return;
+		this.#flush = setTimeout(() => {
+			this.#flush = undefined;
+			if (this.#ended) return;
+			const before = this.status;
+			this.#set(statusOf(this.#raw, before));
+			if (this.status.nozzleDiameter !== before.nozzleDiameter) void this.#profile();
+			const ipcam = isObject(this.#raw.ipcam) ? this.#raw.ipcam : undefined;
+			const url = text(ipcam?.rtsp_url);
+			this.camera.set(
+				url.startsWith("rtsp") ? url.replace("://", `://bblp:${encodeURIComponent(this.#code)}@`) : "",
+			);
+		}, 250);
+	}
+
+	/** The printer profile of its model and nozzle. */
+	async #profile(): Promise<void> {
+		const machine = await machineFor(this.saved.model, this.status.nozzleDiameter || "0.4").catch(() => undefined);
+		this.config = { ...this.config, machine: machine?.machine ?? "", volume: machine ? [...machine.volume] : [] };
+		this.#changed();
+	}
+
+	async connect(): Promise<void> {
+		this.disconnect();
+		if (this.#ended) return;
+		const saved = this.saved;
+		const codes = await studioCodes();
+		this.#code = saved.accessCode || codes[saved.serial] || "";
+		this.config = {
+			...this.config,
+			host: saved.host,
+			name: saved.name,
+			model: saved.model,
+			code: saved.accessCode ? "typed" : this.#code ? "studio" : "none",
 		};
-
-		const connect = async () => {
-			disconnect();
-			if (saved === undefined || ended) return;
-			const codes = await studioCodes();
-			code = saved.accessCode || codes[saved.serial] || "";
-			config.set({
-				host: saved.host,
-				serial: saved.serial,
-				name: saved.name,
-				model: saved.model,
-				code: saved.accessCode ? "typed" : code ? "studio" : "none",
-			});
-			if (!code) {
-				status.set({ ...OFFLINE, problem: "No access code for this printer" });
-				return;
-			}
-			status.set({ ...status.value, link: "connecting", problem: "" });
-			const serial = saved.serial;
-			const c = new MqttClient({
-				host: saved.host,
-				port: 8883,
-				username: "bblp",
-				password: code,
-				clientId: `pi-printing-${Math.random().toString(36).slice(2, 10)}`,
-			});
-			client = c;
-			c.subscribe(`device/${serial}/report`);
-			c.on("connect", () => {
-				c.publish(
-					`device/${serial}/request`,
-					JSON.stringify({ pushing: { sequence_id: "0", command: "pushall" } }),
-				);
-				status.set({ ...status.value, link: "online", problem: "" });
-			});
-			c.on("message", (_topic: string, payload: Buffer) => {
-				try {
-					const message = JSON.parse(payload.toString("utf8")) as { print?: Record<string, unknown> };
-					if (message.print === undefined) return;
-					raw = merge(raw, message.print);
-					publish();
-				} catch {}
-			});
-			c.on("error", (error: Error) => {
-				status.set({ ...status.value, link: "offline", problem: error.message });
-			});
-			c.on("close", () => {
-				if (client === c && status.value.link !== "offline") status.set({ ...status.value, link: "offline" });
-			});
-		};
-
-		const setUp = async (next: Saved) => {
-			saved = next;
-			await ensureDir(DATA_DIR);
-			await writeFile(SAVED, JSON.stringify(next, null, 2), { mode: 0o600 });
-			await connect();
-		};
-
-		const init = async () => {
+		await this.#profile();
+		if (!this.#code) {
+			this.#set({ ...OFFLINE, problem: "No access code for this printer" });
+			return;
+		}
+		this.#set({ ...this.status, link: "connecting", problem: "" });
+		const c = new MqttClient({
+			host: saved.host,
+			port: 8883,
+			username: "bblp",
+			password: this.#code,
+			clientId: `pi-printing-${Math.random().toString(36).slice(2, 10)}`,
+		});
+		this.#client = c;
+		c.subscribe(`device/${saved.serial}/report`);
+		c.on("connect", () => {
+			c.publish(
+				`device/${saved.serial}/request`,
+				JSON.stringify({ pushing: { sequence_id: "0", command: "pushall" } }),
+			);
+			this.#set({ ...this.status, link: "online", problem: "" });
+		});
+		c.on("message", (_topic: string, payload: Buffer) => {
 			try {
-				saved = JSON.parse(await readFile(SAVED, "utf8")) as Saved;
-			} catch {
+				const message = JSON.parse(payload.toString("utf8")) as { print?: Record<string, unknown> };
+				if (message.print === undefined) return;
+				this.#raw = merge(this.#raw, message.print);
+				this.#publish();
+			} catch {}
+		});
+		c.on("error", (error: Error) => {
+			this.#set({ ...this.status, link: "offline", problem: error.message });
+		});
+		c.on("close", () => {
+			if (this.#client === c && this.status.link !== "offline") this.#set({ ...this.status, link: "offline" });
+		});
+	}
+
+	disconnect(): void {
+		this.#client?.end();
+		this.#client = undefined;
+		this.#raw = {};
+	}
+
+	end(): void {
+		this.#ended = true;
+		this.camera.stop();
+		if (this.#flush !== undefined) clearTimeout(this.#flush);
+		this.disconnect();
+	}
+
+	async refresh(): Promise<void> {
+		if (this.#client === undefined) return this.connect();
+		this.#client.publish(
+			`device/${this.saved.serial}/request`,
+			JSON.stringify({ pushing: { sequence_id: String(Date.now()), command: "pushall" } }),
+		);
+	}
+
+	setLight(on: boolean): void {
+		if (this.#client === undefined || !this.#client.connected) throw new Error("the printer is offline");
+		const command = {
+			system: {
+				sequence_id: String(Date.now()),
+				command: "ledctrl",
+				led_node: "chamber_light",
+				led_mode: on ? "on" : "off",
+				led_on_time: 500,
+				led_off_time: 500,
+				loop_times: 0,
+				interval_time: 0,
+			},
+		};
+		this.#client.publish(`device/${this.saved.serial}/request`, JSON.stringify(command));
+		this.#raw = merge(this.#raw, { lights_report: [{ node: "chamber_light", mode: on ? "on" : "off" }] });
+		this.#set({ ...this.status, light: on });
+	}
+
+	async snapshot(after: number) {
+		const frame = await this.camera.frame(after);
+		if (frame === undefined) {
+			const problem = this.status.camera
+				? this.camera.problem || "no picture yet"
+				: "the printer streams no camera: turn on LAN Only Liveview";
+			return { data: "", mimeType: "image/jpeg", at: 0, problem };
+		}
+		return { data: frame.jpeg.toString("base64"), mimeType: "image/jpeg", at: frame.at, problem: "" };
+	}
+}
+
+/** The saved printers: `printers.json`, else the first version's one printer. */
+async function readSaved(): Promise<Saved[] | undefined> {
+	try {
+		const kept = JSON.parse(await readFile(SAVED, "utf8")) as { printers?: Saved[] };
+		return Array.isArray(kept.printers) ? kept.printers : [];
+	} catch {}
+	try {
+		const one = JSON.parse(await readFile(LEGACY, "utf8")) as Saved;
+		return one.serial ? [one] : [];
+	} catch {}
+	return undefined;
+}
+
+async function writeSaved(printers: readonly Saved[]): Promise<void> {
+	await ensureDir(DATA_DIR);
+	const tmp = `${SAVED}.tmp`;
+	await writeFile(tmp, JSON.stringify({ printers }, null, 2), { mode: 0o600 });
+	await rename(tmp, SAVED);
+}
+
+/** Serves `Printers` on `host`. */
+export function servePrinters(host: FacetHost<PiRoamPrincipal>): void {
+	host.serve(Printers, (_params, self) => {
+		const owned = self.writable<{ loaded: boolean; printers: OwnedPrinter[] }>({ loaded: false, printers: [] });
+		const connections = new Map<string, Connection>();
+		let loaded = false;
+		let ended = false;
+		const changed = () => {
+			if (ended) return;
+			owned.set({
+				loaded,
+				printers: [...connections.values()].map((c) => ({ config: c.config, status: c.status })),
+			});
+		};
+		const add = (saved: Saved) => {
+			connections.get(saved.serial)?.end();
+			const c = new Connection(saved, changed);
+			connections.set(saved.serial, c);
+			changed();
+			void c.connect();
+			return c;
+		};
+		const connection = (serial: string) => {
+			const c = connections.get(serial);
+			if (c === undefined) throw new Error(`printing: this Pi owns no printer ${serial}`);
+			return c;
+		};
+		const init = async () => {
+			let saved = await readSaved();
+			if (saved === undefined) {
 				// Nothing set up: the first printer that answers with an access code Bambu Studio knows.
 				const codes = await studioCodes();
 				const found = (await listen(6_000)).find((one) => codes[one.serial] !== undefined);
-				if (found !== undefined && !ended) {
-					saved = { host: found.host, serial: found.serial, name: found.name, model: found.model };
-					await ensureDir(DATA_DIR);
-					await writeFile(SAVED, JSON.stringify(saved, null, 2), { mode: 0o600 });
-				}
+				saved = found ? [{ host: found.host, serial: found.serial, name: found.name, model: found.model }] : [];
+				if (!ended) await writeSaved(saved);
 			}
-			await connect();
+			if (ended) return;
+			for (const one of saved) add(one);
+			loaded = true;
+			changed();
 		};
 		self.open(
 			async () => {
@@ -244,69 +371,51 @@ export function servePrinter(host: FacetHost<PiRoamPrincipal>): void {
 			},
 			() => {
 				ended = true;
-				camera.stop();
-				if (flush !== undefined) clearTimeout(flush);
-				disconnect();
+				for (const c of connections.values()) c.end();
 			},
 		);
 
 		return {
-			config: self.derive([config], ([value]) => value),
-			status: self.derive([status], ([value]) => value),
+			owned: self.derive([owned], ([value]) => value),
 			discover: async () => {
 				const codes = await studioCodes();
-				return (await listen(6_000)).map((one) => ({ ...one, studioCode: codes[one.serial] !== undefined }));
+				const heard = await listen(6_000);
+				const mine = [...connections.values()].map((c) => ({
+					host: c.saved.host,
+					serial: c.saved.serial,
+					name: c.saved.name,
+					model: c.saved.model,
+					studioCode: codes[c.saved.serial] !== undefined,
+					owned: true,
+				}));
+				const others = heard
+					.filter((one) => !connections.has(one.serial))
+					.map((one) => ({ ...one, studioCode: codes[one.serial] !== undefined, owned: false }));
+				return [...mine, ...others];
 			},
-			configure: async ({ host, serial, accessCode }) => {
-				const found = (await listen(3_000)).find((one) => one.serial === serial);
-				await setUp({
+			own: async ({ host, serial, accessCode }) => {
+				const before = connections.get(serial)?.saved;
+				const heard = before !== undefined && !accessCode && host === before.host ? [] : await listen(3_000);
+				const found = heard.find((one) => one.serial === serial);
+				const saved: Saved = {
 					host,
 					serial,
-					name: found?.name ?? saved?.name ?? serial,
-					model: found?.model ?? saved?.model ?? "",
-					...(accessCode ? { accessCode } : {}),
-				});
-				return null;
-			},
-			setLight: async ({ on }) => {
-				if (client === undefined || saved === undefined || !client.connected)
-					throw new Error("the printer is offline");
-				const command = {
-					system: {
-						sequence_id: String(Date.now()),
-						command: "ledctrl",
-						led_node: "chamber_light",
-						led_mode: on ? "on" : "off",
-						led_on_time: 500,
-						led_off_time: 500,
-						loop_times: 0,
-						interval_time: 0,
-					},
+					name: found?.name ?? before?.name ?? serial,
+					model: found?.model ?? before?.model ?? "",
+					...(accessCode ? { accessCode } : before?.accessCode ? { accessCode: before.accessCode } : {}),
 				};
-				client.publish(`device/${saved.serial}/request`, JSON.stringify(command));
-				raw = merge(raw, { lights_report: [{ node: "chamber_light", mode: on ? "on" : "off" }] });
-				status.set({ ...status.value, light: on });
+				const c = before !== undefined && host === before.host && !accessCode ? connection(serial) : add(saved);
+				await writeSaved([...connections.values()].map((one) => one.saved));
+				if (c.config.machine === "") await c.connect();
+				return { config: c.config, status: c.status };
+			},
+			setLight: async ({ serial, on }) => {
+				connection(serial).setLight(on);
 				return null;
 			},
-			snapshot: async ({ after }) => {
-				const frame = await camera.frame(after ?? 0);
-				if (frame === undefined) {
-					const problem = status.value.camera
-						? camera.problem || "no picture yet"
-						: "the printer streams no camera: turn on LAN Only Liveview";
-					return { data: "", mimeType: "image/jpeg", at: 0, problem };
-				}
-				return { data: frame.jpeg.toString("base64"), mimeType: "image/jpeg", at: frame.at, problem: "" };
-			},
-			refresh: async () => {
-				if (client === undefined || saved === undefined) {
-					await connect();
-					return null;
-				}
-				client.publish(
-					`device/${saved.serial}/request`,
-					JSON.stringify({ pushing: { sequence_id: String(Date.now()), command: "pushall" } }),
-				);
+			snapshot: async ({ serial, after }) => connection(serial).snapshot(after ?? 0),
+			refresh: async ({ serial }) => {
+				await connection(serial).refresh();
 				return null;
 			},
 		};
@@ -382,8 +491,15 @@ function statusOf(raw: Record<string, unknown>, before: PrinterStatus): PrinterS
 		),
 		camera: text((isObject(raw.ipcam) ? raw.ipcam : {}).rtsp_url).startsWith("rtsp"),
 		alerts,
+		nozzleDiameter: nozzleOf(raw),
 		updatedAt: Date.now() as PrinterStatus["updatedAt"],
 	};
+}
+
+/** The nozzle's diameter as the printer reports it (`0.4`), `""` unknown. */
+function nozzleOf(raw: Record<string, unknown>): string {
+	const n = num(raw.nozzle_diameter);
+	return n > 0 ? String(Math.round(n * 10) / 10) : "";
 }
 
 function round(n: number): number {

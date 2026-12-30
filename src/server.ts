@@ -1,6 +1,7 @@
-// The 3D Printing plugin on the server: the workshop (forwarding to the one printer, `printer.ts`) and the model: its
-// source (a shared text), its values, its render and slice (the toolkit, `toolkit/`, in the model's folder),
-// its pins (each also sent to the session's agent) and presets.
+// The 3D Printing plugin on the server: the workshop (a project's printers: its lineup, `lineup.ts`, and the printers
+// this Pi owns, `printer.ts`) and the model: its source (a shared text), its values, its render and slice (the toolkit,
+// `toolkit/`, in the model's folder) for the printer it targets, its pins (each also sent to the session's agent) and
+// presets.
 //
 // Renders of one model run one at a time; a render asked for while one runs waits for it and then runs once for every
 // caller that waited, with the source and values as they are then.
@@ -27,27 +28,35 @@ import {
 	ModelInput,
 	ModelKind,
 	ModelSource,
+	ModelTarget,
 	ParamDef,
 	ParamValues,
 	Pin,
 	PREVIEW_CHUNK,
 	Presets,
 	PreviewAbove,
+	type PrinterEntry,
+	type ProjectPrinter,
 	RenderInfo,
 	SliceInfo,
 	STARTER_SOURCE,
 	WorkshopKind,
 } from "./contract.ts";
+import { changeLineup, LineupValue, ProjectPrinters, pick, projectPrinters, serveProjectPrinters } from "./lineup.ts";
 import { ensureDir, modelDir } from "./paths.ts";
 import { sendPin } from "./pin-send.ts";
 import { printingPlugin } from "./plugin.ts";
-import { Printer, servePrinter } from "./printer.ts";
+import { Printers, servePrinters } from "./printer.ts";
 import {
+	listMachines,
+	machineNamed,
 	settleProject,
 	sliceProject,
+	type Target,
 	type Tray,
 	picture as toolkitPicture,
 	render as toolkitRender,
+	type Volume,
 } from "./toolkit/index.ts";
 
 void ModelInput;
@@ -81,9 +90,11 @@ const EMPTY_SLICE: SliceInfo = {
 
 /** A model's parameters, render and slice: written by the server only. */
 const Made = printingPlugin.thingValue(ModelKind, "made", {
-	version: 1,
+	version: 2,
 	schema: obj({ params: arr(ParamDef), render: RenderInfo, slice: SliceInfo }),
 	empty: { params: [], render: EMPTY_RENDER, slice: EMPTY_SLICE },
+	// Version 2 says which printer a slice was for (`slice.printer`, optional): a version 1 value is one still.
+	migrate: (old) => old as { params: ParamDef[]; render: RenderInfo; slice: SliceInfo },
 });
 
 /** A model's parameter values. */
@@ -94,6 +105,27 @@ const Pins = printingPlugin.thingValue(ModelKind, "pins", { version: 1, schema: 
 
 /** A model's presets. */
 const PresetsValue = printingPlugin.thingValue(ModelKind, "presets", { version: 1, schema: Presets, empty: {} });
+
+/** The printer each model slices for. */
+const TargetValue = printingPlugin.thingValue(ModelKind, "target", {
+	version: 1,
+	schema: ModelTarget,
+	empty: { workshop: "", printer: "" },
+});
+
+/** A volume no model is too large for: a model with no printer to slice for fits. */
+const ANY_VOLUME: Volume = [Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY];
+
+/** `printer`'s build volume, any when it has none. */
+function volumeOf(printer: ProjectPrinter | undefined): Volume {
+	const v = printer?.volume ?? [];
+	return v.length === 3 ? (v as unknown as Volume) : ANY_VOLUME;
+}
+
+/** Whether a render of `size` fits `volume`. */
+function fitsIn(size: readonly number[], volume: Volume): boolean {
+	return size.length !== 3 || size.every((s, k) => s <= (volume[k] as number) + 0.001);
+}
 
 /** Every model's source. */
 const Source = printingPlugin.textServer(ModelKind, ModelSource, { maxLength: 1_000_000 });
@@ -135,31 +167,132 @@ function queued(thing: string, job: () => Promise<RenderInfo>): Promise<RenderIn
 
 export default defineFacet((host, self) => {
 	self.contribute(Preferences, [PreviewAbove]);
-	servePrinter(host);
+	servePrinters(host);
+	serveProjectPrinters(host);
 
 	thingServer(host, WorkshopKind, {
-		implement: ({ self }) => {
-			const printer = self.get(Printer, {});
+		values: [LineupValue],
+		implement: ({ thing, self }) => {
+			const lineup = LineupValue.at(self, thing);
+			const owned = self.get(Printers, {});
+			const printers = self.derive([lineup.value, owned.owned], ([l, o]) => projectPrinters(l, o.printers));
+			const ownedNow = async (ctx: Ctx<PiRoamPrincipal>) =>
+				(await until(owned.owned, (o) => o.loaded, ctx)).printers;
+			/** The serial of the owned printer `which` names (none: the first owned one). */
+			const ownedOne = async (which: string | undefined, ctx: Ctx<PiRoamPrincipal>) => {
+				const one = pick(
+					(await until(printers, () => true, ctx)).filter((p) => p.owned || which !== undefined),
+					which,
+				);
+				if (one === undefined) throw invalid("args", `printing: no printer ${which ?? "of this Pi"} here`);
+				if (!one.owned) throw invalid("args", `printing: ${one.name} is a profile, not a printer this Pi owns`);
+				return one.serial;
+			};
+			/** `machine`'s build volume and print profile `process` (`""`: its default), checked. */
+			const profileOf = async (machine: string, process: string | undefined) => {
+				const m = await machineNamed(machine).catch(() => {
+					throw invalid("args", `printing: Bambu Studio has no printer profile "${machine}"`);
+				});
+				if (process !== undefined && process !== "" && !m.processes.includes(process))
+					throw invalid("args", `printing: "${process}" is no print profile of ${machine}`);
+				return { volume: [...m.volume], process: process ?? "" };
+			};
 			return {
-				printer: () => printer.config,
-				status: () => printer.status,
-				discover: (args, ctx) => printer.discover(args, ctx),
-				configure: (args, ctx) => printer.configure(args, ctx),
-				refresh: (ctx) => printer.refresh(ctx),
-				snapshot: (args, ctx) => printer.snapshot(args, ctx),
-				setLight: (args, ctx) => printer.setLight(args, ctx),
+				printers: () => printers,
+				discover: (args, ctx) => owned.discover(args, ctx),
+				profiles: async () =>
+					(await listMachines()).map((m) => ({
+						machine: m.machine,
+						model: m.model,
+						nozzle: m.nozzle,
+						volume: [...m.volume],
+						processes: [...m.processes],
+					})),
+				addPrinter: async ({ name, machine, process, serial, host, accessCode }, ctx) => {
+					const all = await ownedNow(ctx);
+					let entry: PrinterEntry;
+					if (serial !== undefined && serial !== "") {
+						let mine = all.find((o) => o.config.serial === serial);
+						if (mine === undefined || host !== undefined || accessCode !== undefined) {
+							const at = host ?? mine?.config.host;
+							if (at === undefined || at === "")
+								throw invalid("args", "printing: a printer this Pi doesn't own yet needs its address");
+							mine = await owned.own(accessCode ? { host: at, serial, accessCode } : { host: at, serial }, ctx);
+						}
+						const profile = machine || mine.config.machine;
+						if (profile === "")
+							throw invalid("args", `printing: no printer profile known for a ${mine.config.model}: name one`);
+						entry = {
+							id: uuidv7(),
+							name: name || mine.config.name,
+							machine: profile,
+							serial,
+							...(await profileOf(profile, process)),
+						};
+					} else {
+						if (machine === undefined || machine === "")
+							throw invalid("args", "printing: a printer needs an owned printer's serial or a printer profile");
+						entry = {
+							id: uuidv7(),
+							name: name || machine.replace(/^Bambu Lab /, "").replace(/ 0\.4 nozzle$/, ""),
+							machine,
+							serial: "",
+							...(await profileOf(machine, process)),
+						};
+					}
+					await changeLineup(lineup, all, (entries) => [...entries, entry], ctx);
+					return entry.id;
+				},
+				updatePrinter: async ({ id, name, machine, process }, ctx) => {
+					const all = await ownedNow(ctx);
+					const current = (await until(printers, () => true, ctx)).find((p) => p.id === id);
+					if (current === undefined) throw invalid("args", `printing: no printer ${id} here`);
+					const profile = machine ?? current.machine;
+					const changed =
+						machine !== undefined || process !== undefined
+							? await profileOf(profile, process ?? (machine !== undefined ? "" : current.process))
+							: undefined;
+					await changeLineup(
+						lineup,
+						all,
+						(entries) =>
+							entries.map((e) =>
+								e.id !== id
+									? e
+									: {
+											...e,
+											...(name !== undefined ? { name } : {}),
+											...(changed !== undefined ? { machine: profile, ...changed } : {}),
+										},
+							),
+						ctx,
+					);
+					return null;
+				},
+				removePrinter: async ({ id }, ctx) => {
+					const all = await ownedNow(ctx);
+					await changeLineup(lineup, all, (entries) => entries.filter((e) => e.id !== id), ctx);
+					return null;
+				},
+				refresh: async ({ printer }, ctx) => owned.refresh({ serial: await ownedOne(printer, ctx) }, ctx),
+				snapshot: async ({ printer, after }, ctx) => {
+					const serial = await ownedOne(printer, ctx);
+					return owned.snapshot(after === undefined ? { serial } : { serial, after }, ctx);
+				},
+				setLight: async ({ printer, on }, ctx) => owned.setLight({ serial: await ownedOne(printer, ctx), on }, ctx),
 			};
 		},
 	});
 
 	thingServer(host, ModelKind, {
-		values: [Made, Values, Pins, PresetsValue],
+		values: [Made, Values, Pins, PresetsValue, TargetValue],
 		texts: [Source],
 		implement: ({ thing, workspace, caller, self }) => {
 			const made = Made.at(self, thing);
 			const values = Values.at(self, thing);
 			const pins = Pins.at(self, thing);
 			const presets = PresetsValue.at(self, thing);
+			const target = TargetValue.at(self, thing);
 			const text = Source.at(self, thing, caller);
 			const dir = modelDir(thing);
 			const given = self.get(Gives, { workspace, callerKey: callerKeyOf(caller) }).answers;
@@ -179,6 +312,7 @@ export default defineFacet((host, self) => {
 						shown,
 						path.join(dir, "render"),
 						"model",
+						volumeOf((await targeted(undefined, undefined, ctx).catch(() => undefined))?.printer),
 					);
 					let chunks = 0;
 					if (answer.ok) {
@@ -212,30 +346,61 @@ export default defineFacet((host, self) => {
 					return info;
 				});
 
-			const loadedTrays = async (ctx: Ctx<PiRoamPrincipal>): Promise<Tray[]> => {
+			/**
+			 * The printer to slice for: `printer` (an id or a name) of the 3D Printers thing `workshop`, each left out
+			 * the model's target's (none picked: the first owned printer, else the first).
+			 */
+			const targeted = async (
+				workshop: string | undefined,
+				printer: string | undefined,
+				ctx: Ctx<PiRoamPrincipal>,
+			): Promise<{ workshop: string; printer: ProjectPrinter }> => {
+				const now = await until(target.value, () => true, ctx);
+				const place = workshop || now.workshop;
+				if (place === "")
+					throw invalid("args", "printing: no printers to slice for: add a 3D Printers thing to the project");
+				const held = await ctx.get(ProjectPrinters, { workshop: place });
 				try {
-					const printer = await ctx.get(Printer, {});
-					const trays = (await until(printer.status, () => true, ctx)).trays;
-					printer.release();
-					return trays;
-				} catch {
-					return [];
+					const all = await until(held.printers, () => true, ctx);
+					// A printer asked for must be there; the one the model last sliced for may be gone (then the first).
+					const remembered = place === now.workshop && now.printer !== "" ? now.printer : undefined;
+					const chosen =
+						printer !== undefined ? pick(all, printer) : (pick(all, remembered) ?? pick(all, undefined));
+					if (chosen === undefined)
+						throw invalid(
+							"args",
+							all.length === 0
+								? "printing: the project has no printers: add one to its 3D Printers"
+								: `printing: no printer ${printer ?? ""} in the project's 3D Printers`,
+						);
+					if (chosen.machine === "")
+						throw invalid("args", `printing: ${chosen.name} has no printer profile: pick one in 3D Printers`);
+					return { workshop: place, printer: chosen };
+				} finally {
+					held.release();
 				}
 			};
 
+			const slicedFor = (p: ProjectPrinter): Target => ({ machine: p.machine, process: p.process });
+			const traysOf = (p: ProjectPrinter): Tray[] => (p.owned ? p.status.trays : []);
+
 			// The project Bambu Studio should open: the sliced one when the slice is current, otherwise the render with
-			// the H3C settings and the loaded filaments put in (a bare render loads as "geometry data only").
+			// the target printer's settings and its loaded filaments put in (a bare render loads as "geometry data only").
 			const studioProject = async (ctx: Ctx<PiRoamPrincipal>): Promise<string> => {
 				const m = await until(made.value, () => true, ctx);
-				if (m.slice.status === "ok" && m.slice.revision === m.render.revision) {
-					return path.join(dir, "slice", "project_h3c.3mf");
+				const sliced = path.join(dir, "slice", "project.3mf");
+				if (m.slice.status === "ok" && m.slice.revision === m.render.revision && (await exists(sliced))) {
+					return sliced;
 				}
 				const plain = path.join(dir, "render", "project.3mf");
 				await stat(plain).catch(() => {
 					throw invalid("args", "printing: render the model first");
 				});
-				const settled = path.join(dir, "open", "project_h3c.3mf");
-				const answer = await settleProject(plain, settled, await loadedTrays(ctx));
+				const settled = path.join(dir, "open", "project.3mf");
+				const chosen = await targeted(undefined, undefined, ctx).catch(() => undefined);
+				const answer = chosen
+					? await settleProject(plain, settled, slicedFor(chosen.printer), traysOf(chosen.printer))
+					: { ok: false };
 				if (!answer.ok) {
 					await ensureDir(path.dirname(settled));
 					await copyFile(plain, settled);
@@ -243,17 +408,42 @@ export default defineFacet((host, self) => {
 				return settled;
 			};
 
-			const slice = async (ctx: Ctx<PiRoamPrincipal>): Promise<SliceInfo> => {
+			const slice = async (
+				workshop: string | undefined,
+				printer: string | undefined,
+				ctx: Ctx<PiRoamPrincipal>,
+			): Promise<SliceInfo> => {
 				const now = await until(made.value, () => true, ctx);
 				if (now.render.status !== "ok") throw invalid("args", "printing: render the model first");
+				const chosen = await targeted(workshop, printer, ctx);
+				await target.update(() => ({ workshop: chosen.workshop, printer: chosen.printer.id }), ctx);
 				const revision = now.render.revision;
-				await made.update((m) => ({ ...m, slice: { ...m.slice, status: "slicing", error: "" } }), ctx);
-				const trays = await loadedTrays(ctx);
-				const answer = await sliceProject(path.join(dir, "render", "project.3mf"), path.join(dir, "slice"), trays);
+				const fits = fitsIn(now.render.size, volumeOf(chosen.printer));
+				await made.update(
+					(m) => ({
+						...m,
+						render: { ...m.render, fits },
+						slice: { ...m.slice, status: "slicing", error: "", printer: chosen.printer.name },
+					}),
+					ctx,
+				);
+				const mm = (v: readonly number[]) => `${v.map((n) => Math.round(n * 10) / 10).join(" x ")} mm`;
+				const answer = fits
+					? await sliceProject(
+							path.join(dir, "render", "project.3mf"),
+							path.join(dir, "slice"),
+							slicedFor(chosen.printer),
+							traysOf(chosen.printer),
+						)
+					: {
+							ok: false,
+							error: `The model (${mm(now.render.size)}) is larger than ${chosen.printer.name}'s build volume (${mm(chosen.printer.volume)})`,
+						};
 				const info: SliceInfo = answer.ok
 					? {
 							status: "ok",
 							error: "",
+							printer: chosen.printer.name,
 							revision,
 							time: String(answer.time ?? ""),
 							layers: Number(answer.layers ?? 0),
@@ -267,13 +457,17 @@ export default defineFacet((host, self) => {
 								grams: Number(f.grams ?? 0),
 								meters: Number(f.meters ?? 0),
 							})),
-							warnings: strings(answer.warnings),
+							warnings: [
+								...(fits ? [] : [`The model is larger than ${chosen.printer.name}'s build volume`]),
+								...strings(answer.warnings),
+							],
 							at: Date.now() as SliceInfo["at"],
 						}
 					: {
 							...EMPTY_SLICE,
 							status: "failed",
 							error: String(answer.error ?? "failed"),
+							printer: chosen.printer.name,
 							revision,
 							at: Date.now() as SliceInfo["at"],
 						};
@@ -286,6 +480,7 @@ export default defineFacet((host, self) => {
 				params: () => self.derive([made.value], ([m]) => m.params),
 				render: () => self.derive([made.value], ([m]) => m.render),
 				slice: () => self.derive([made.value], ([m]) => m.slice),
+				target: () => target.value,
 				values: () => values.value,
 				pins: () => pins.value,
 				presets: () => presets.value,
@@ -374,7 +569,14 @@ export default defineFacet((host, self) => {
 					);
 					return null;
 				},
-				sliceNow: (_args, ctx) => slice(ctx),
+				sliceNow: ({ workshop, printer }, ctx) => slice(workshop, printer, ctx),
+				setTarget: async ({ workshop, printer }, ctx) => {
+					const chosen = await targeted(workshop, printer, ctx);
+					await target.update(() => ({ workshop, printer: chosen.printer.id }), ctx);
+					const fits = (size: readonly number[]) => fitsIn(size, volumeOf(chosen.printer));
+					await made.update((m) => ({ ...m, render: { ...m.render, fits: fits(m.render.size) } }), ctx);
+					return null;
+				},
 				renderNow: (_args, ctx) => render(ctx),
 				replace: async ({ edits }, ctx) => {
 					await text.replace(edits, ctx);
@@ -419,11 +621,11 @@ export default defineFacet((host, self) => {
 					const source =
 						file === "sliced"
 							? path.join(dir, "slice", "sliced", "sliced.gcode.3mf")
-							: current
-								? path.join(dir, "slice", "project_h3c.3mf")
-								: index === 0
-									? await studioProject(ctx)
-									: path.join(dir, "open", "project_h3c.3mf");
+							: index === 0
+								? await studioProject(ctx)
+								: current && (await exists(path.join(dir, "slice", "project.3mf")))
+									? path.join(dir, "slice", "project.3mf")
+									: path.join(dir, "open", "project.3mf");
 					const bytes = await readFile(source).catch(() => {
 						throw invalid("args", "printing: render the model first");
 					});
@@ -441,7 +643,7 @@ export default defineFacet((host, self) => {
 					folder: dir,
 					scad: path.join(dir, "model.scad"),
 					project: path.join(dir, "render", "project.3mf"),
-					sliced: path.join(dir, "slice", "project_h3c.3mf"),
+					sliced: path.join(dir, "slice", "project.3mf"),
 				}),
 				openInStudio: async (_args, ctx) => {
 					const project = await studioProject(ctx);
@@ -454,9 +656,18 @@ export default defineFacet((host, self) => {
 		},
 		making: async ({ thing, input }, ctx) => {
 			await Source.start(thing, input.source ?? STARTER_SOURCE, ctx);
+			if (input.workshop) await TargetValue.start(thing, { workshop: input.workshop, printer: "" }, ctx);
 		},
 	});
 });
+
+/** Whether `file` is there. */
+async function exists(file: string): Promise<boolean> {
+	return stat(file).then(
+		() => true,
+		() => false,
+	);
+}
 
 /** The newest preview of each model, as its JSON text (read again from its file after a restart). */
 const previews = new Map<string, string>();

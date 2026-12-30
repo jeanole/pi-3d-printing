@@ -499,6 +499,37 @@
 	max-inline-size: 640px;
 }
 
+.printerCard {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	padding: 12px;
+	border-radius: 10px;
+	border: 1px solid var(--semantic-color-border-default, rgba(127, 127, 127, 0.3));
+}
+
+.printerCard h3,
+.printerCard h4 {
+	margin: 0;
+}
+
+.printerCard h4 {
+	font: var(--semantic-typography-ui-secondary-strong, 600 13px / 18px system-ui);
+	margin-block-end: 4px;
+}
+
+.printerPick {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.printerPick select {
+	flex: 1;
+	min-inline-size: 0;
+}
+
 .workshop h2 {
 	margin: 0;
 	font: var(--semantic-typography-heading-small, 600 18px / 24px system-ui);

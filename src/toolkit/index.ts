@@ -9,10 +9,14 @@ import path from "node:path";
 import { bboxOf, MAX_FILAMENTS, type Mesh, type PaletteEntry, paletteOf, read3mf, readStl } from "./mesh.ts";
 import { defines, type LogLines, logLines, type ParamDefs, paramDefs, runOpenscad } from "./openscad.ts";
 import { drawPicture, VIEWS, type View } from "./picture.ts";
-import { type Box, PLATE, type PlateMesh, solidRegions, writePreview, writeProject } from "./project.ts";
-import { Fail, settle, slice, type Tray } from "./studio.ts";
+import { type Box, type PlateMesh, solidRegions, writePreview, writeProject } from "./project.ts";
+import { Fail, settle, slice, type Target, type Tray } from "./studio.ts";
 
-export type { Tray } from "./studio.ts";
+export { listMachines, type Machine, machineFor, machineNamed } from "./profiles.ts";
+export type { Target, Tray } from "./studio.ts";
+
+/** A build volume in mm: x, y, z. */
+export type Volume = readonly [number, number, number];
 
 /** What the toolkit answers: `ok` and the command's fields, or `ok: false` and why. */
 export type ToolkitAnswer = { readonly ok: boolean; readonly error?: string; readonly [key: string]: unknown };
@@ -110,6 +114,7 @@ async function finish(
 	defs: ParamDefs,
 	info: LogLines,
 	grain: Mesh | null,
+	volume: Volume,
 	plates?: PlateMesh[],
 	combined?: PaletteEntry[],
 ): Promise<Record<string, unknown>> {
@@ -140,18 +145,18 @@ async function finish(
 	);
 	const { lo, hi } = bboxOf(mesh.verts);
 	const size = [0, 1, 2].map((k) => Math.round(((hi[k] as number) - (lo[k] as number)) * 100) / 100) as number[];
-	let fits = size.every((s, k) => s <= (PLATE[k] as number));
+	let fits = size.every((s, k) => s <= (volume[k] as number));
 	if (plates) {
 		for (const p of plates) {
 			const b = bboxOf(p.mesh.verts);
-			fits &&= [0, 1, 2].every((k) => (b.hi[k] as number) - (b.lo[k] as number) <= (PLATE[k] as number) + 0.001);
+			fits &&= [0, 1, 2].every((k) => (b.hi[k] as number) - (b.lo[k] as number) <= (volume[k] as number) + 0.001);
 		}
 	}
 	const warnings = [...info.warnings];
 	if (!fits && plates) warnings.unshift("One or more plates exceed the build volume");
 	else if (!fits) {
 		warnings.unshift(
-			`The model (${size[0]} x ${size[1]} x ${size[2]} mm) is larger than the build plate (${PLATE[0]} x ${PLATE[1]} x ${PLATE[2]} mm)`,
+			`The model (${size[0]} x ${size[1]} x ${size[2]} mm) is larger than the build plate (${volume[0]} x ${volume[1]} x ${volume[2]} mm)`,
 		);
 	}
 	return { params: defs, size, fits, palette: parts, triangles: mesh.tris.length / 3, echo: info.echo, warnings };
@@ -162,7 +167,13 @@ async function finish(
  * (`preview.json`) and a Bambu Studio project (`project.3mf`). A model that echoes `"pi:plates", key, count, current`
  * gets every plate rendered (with `key` set to each) into one project; the preview shows the current one.
  */
-export function render(scadPath: string, values: Readonly<Record<string, unknown>>, outPath: string, name?: string) {
+export function render(
+	scadPath: string,
+	values: Readonly<Record<string, unknown>>,
+	outPath: string,
+	name: string | undefined,
+	volume: Volume,
+) {
 	const scadFile = path.resolve(scadPath);
 	const out = path.resolve(outPath);
 	return answer(async () => {
@@ -179,7 +190,7 @@ export function render(scadPath: string, values: Readonly<Record<string, unknown
 		await writeFile(path.join(out, RAW_KEY), meshKey(source, values));
 		const { mesh, info, grain } = selected;
 		const marker = info.echo.find((e) => e.startsWith('"pi:plates", '));
-		if (!marker) return finish(mesh, out, title, defs, info, grain);
+		if (!marker) return finish(mesh, out, title, defs, info, grain, volume);
 		const [, key, count, current] = JSON.parse(`[${marker}]`) as [string, unknown, unknown, unknown];
 		const known = new Set(defs.parameters.map((p) => p.name));
 		if (
@@ -222,7 +233,7 @@ export function render(scadPath: string, values: Readonly<Record<string, unknown
 		} finally {
 			await rm(work, { recursive: true, force: true });
 		}
-		return finish(mesh, out, title, defs, info, grain, plates, [...colors.values()]);
+		return finish(mesh, out, title, defs, info, grain, volume, plates, [...colors.values()]);
 	});
 }
 
@@ -302,12 +313,12 @@ export function picture(
 	});
 }
 
-/** The project with the H3C settings and the loaded filaments in it, unsliced, at `ready`. */
-export function settleProject(project: string, ready: string, trays: readonly Tray[]) {
-	return answer(() => settle(path.resolve(project), path.resolve(ready), trays));
+/** The project with `target`'s settings and the loaded filaments in it, unsliced, at `ready`. */
+export function settleProject(project: string, ready: string, target: Target, trays: readonly Tray[]) {
+	return answer(() => settle(path.resolve(project), path.resolve(ready), target, trays));
 }
 
 /** Slices the project in Bambu Studio into `out`. */
-export function sliceProject(project: string, out: string, trays: readonly Tray[]) {
-	return answer(() => slice(path.resolve(project), path.resolve(out), trays));
+export function sliceProject(project: string, out: string, target: Target, trays: readonly Tray[]) {
+	return answer(() => slice(path.resolve(project), path.resolve(out), target, trays));
 }

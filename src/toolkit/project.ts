@@ -6,8 +6,8 @@ import { rename, writeFile } from "node:fs/promises";
 import { bboxOf, type Mesh, type PaletteEntry } from "./mesh.ts";
 import { writeZip } from "./zip.ts";
 
-/** The H3C's build volume (mm). */
-export const PLATE = [330, 320, 325] as const;
+/** The bed the render's project lays its plates out on until a printer is picked (settling places them on its bed). */
+const PLATE = [330, 320] as const;
 
 /** A part of the preview as the render reports it (the preview's file has its positions and indices too). */
 export type PreviewPart = {

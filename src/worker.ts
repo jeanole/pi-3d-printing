@@ -39,19 +39,22 @@ import {
 	ParamDef,
 	ParamValues,
 	Pin,
-	PrinterConfig,
-	PrinterStatus,
+	PrinterProfile,
+	ProjectPrinter,
 	type RenderInfo,
 	SliceInfo,
 	WorkshopId,
 	WorkshopKind,
 } from "./contract.ts";
 
+/** The 3D Printers thing nearest this session (its project's), as the harness last saw it: what models slice for. */
+let nearest: string | undefined;
+
 export default defineFacet((_host, self) => {
 	thingTools(self, ModelKind, {
 		description:
-			"3D models for the Bambu Lab printer: OpenSCAD source with parameters people tune with sliders, a live 3D view " +
-			"everyone shares, pins people put on the model for you, slicing for the printer.",
+			"3D models for Bambu Lab printers: OpenSCAD source with parameters people tune with sliders, a live 3D view " +
+			"everyone shares, pins people put on the model for you, slicing for one of the project's printers.",
 		instructions: MODEL_INSTRUCTIONS,
 		tools: ({ here }) => [
 			make(here),
@@ -68,10 +71,15 @@ export default defineFacet((_host, self) => {
 		],
 	});
 	thingTools(self, WorkshopKind, {
-		description: "The 3D printer: its setup and live status (job, progress, temperatures, the filaments loaded).",
-		tools: ({ here }) => [makeWorkshop(here), status(), camera(), light()],
+		description:
+			"A project's 3D printers: each a Bambu Studio printer profile, the printers this Pi owns with their live " +
+			"status (job, progress, temperatures, the filaments loaded), others as profiles alone.",
+		tools: ({ here }) => [makeWorkshop(here), status(), camera(), light(), profiles(), addPrinter(), removePrinter()],
 	});
-	thingHarness(self, WorkshopKind, (things) => ({ prompt: [printerSection(things)] }));
+	thingHarness(self, WorkshopKind, (things) => {
+		nearest = nearestOf(things)?.thing;
+		return { prompt: [printerSection(things)] };
+	});
 	thingHarness(self, ModelKind, (things) => ({ prompt: [modelsSection(things)] }));
 });
 
@@ -79,9 +87,10 @@ const OPEN = agentTool(Workspace.name, "open");
 const MODEL_FROM = `\`model\` from ${agentTool(Workspace.name, "things")}({ kind: "${agentKind(ModelKind.name)}" }) or a make's answer`;
 
 const MODEL_INSTRUCTIONS = [
-	"A model is OpenSCAD source (mm, Z up; the printer is a Bambu Lab H3C: 330 x 320 x 325 mm build plate, 0.4 mm " +
-		"nozzles, up to 9 filaments). The server renders it with OpenSCAD's Manifold backend on every change and shows " +
-		"it to everyone who has the model open in a live 3D view on the build plate.",
+	"A model is OpenSCAD source (mm, Z up). It is printed on one of the project's Bambu Lab printers (its 3D Printers " +
+		"thing; the prompt lists them with their build volumes and loaded filaments), picked when slicing: keep it " +
+		"within that printer's build volume. The server renders it with OpenSCAD's Manifold backend on every change and " +
+		"shows it to everyone who has the model open in a live 3D view on that printer's build plate.",
 	"Parameters are OpenSCAD's customizer variables: top-level assignments before the first module or geometry, with " +
 		"`/* [Group] */` headings, a comment line above as the caption, and a range or choices after the value: " +
 		'`width = 40; // [10:1:150]`, `style = "round"; // [round, square]`, `lid = true;`, `label = "Leo";`. ' +
@@ -90,7 +99,8 @@ const MODEL_INSTRUCTIONS = [
 		"would want to tune (sizes, counts, text, colors, on/off features), with sensible ranges, and keep geometry " +
 		"derived from them.",
 	'Colors: `color("#RRGGBB")` (or a color parameter) picks the filament: each distinct color becomes one of the ' +
-		"printer's filaments (at most 9; the slicer matches each to the loaded filament nearest in color). The model is " +
+		"printer's filaments (at most 9, and no more than its loaded filaments to print without changes; the slicer " +
+		"matches each to the loaded filament nearest in color). The model is " +
 		"printed as one solid with the other colors painted on its surface, so color the outside; inner geometry " +
 		"prints in the largest color.",
 	"Printability: lay flat faces on z = 0, avoid overhangs steeper than 45 degrees or add chamfers, walls at least " +
@@ -108,7 +118,8 @@ const MODEL_INSTRUCTIONS = [
 		"into the model's folder and makes the source show it, with scale and turn parameters. The model's folder " +
 		'(read\'s `files.folder`) is yours too: put meshes there and `import("name.stl")` them from the source.',
 	`Show a model to the people in the session with ${OPEN}({ thing: model }). Slice it with slice when people want to ` +
-		"print: it answers time and grams per filament; studio opens it in Bambu Studio on the Pi's computer, where a " +
+		"print, for the printer they print on (`printer`: its name or id; left out, the one the model was last sliced " +
+		"for): it answers time and grams per filament; studio opens it in Bambu Studio on the Pi's computer, where a " +
 		"person prints it.",
 ].join("\n\n");
 
@@ -171,7 +182,10 @@ function make(here: SessionObjects["here"]) {
 		structuredOutputSchema: obj({ model: ModelId, render: RenderSummary }),
 		subject: madeModel,
 		execute: async ({ workspace, name, source }, _api, context) => {
-			const input = source === undefined ? {} : { source };
+			const input = {
+				...(source === undefined ? {} : { source }),
+				...(nearest === undefined ? {} : { workshop: nearest }),
+			};
 			const model = await chord((ctx) => makeAsAgents(here, workspace, ModelKind, { name, input }, ctx), context);
 			const render = await chord(
 				async (ctx) => (await getThingWith(ModelKind, model, "code", ctx)).renderNow({}, ctx),
@@ -322,13 +336,26 @@ function slice() {
 		name: "slice",
 		subject: onModel,
 		description:
-			`Slices the newest render of a model (${MODEL_FROM}) in Bambu Studio with the printer's profiles, each color ` +
-			"matched to the loaded filament nearest in color. Answers time, layers and grams per filament; everyone sees it.",
-		parameters: obj({ model: ModelId }),
+			`Slices the newest render of a model (${MODEL_FROM}) in Bambu Studio for a printer of the project's 3D ` +
+			"Printers (`printer`: its name or id; left out, the one the model was last sliced for, else the first owned " +
+			"one) with its profiles, each color matched to its loaded filament nearest in color. Answers time, layers and " +
+			"grams per filament; everyone sees it, and the model's view shows that printer's plate.",
+		parameters: obj({ model: ModelId, printer: opt(str({ max: 200 })) }),
 		structuredOutputSchema: SliceInfo,
-		execute: async ({ model }, _api, context) =>
+		execute: async ({ model, printer }, _api, context) =>
 			answered(
-				await chord(async (ctx) => (await getThingWith(ModelKind, model, "tune", ctx)).sliceNow({}, ctx), context),
+				await chord(async (ctx) => {
+					const ref = await getThingWith(ModelKind, model, "tune", ctx);
+					const known = ref.target.value.workshop;
+					const workshop = known === "" ? nearest : undefined;
+					return ref.sliceNow(
+						{
+							...(workshop === undefined ? {} : { workshop }),
+							...(printer === undefined ? {} : { printer }),
+						},
+						ctx,
+					);
+				}, context),
 			),
 	});
 }
@@ -413,8 +440,9 @@ function makeWorkshop(here: SessionObjects["here"]) {
 	return defineTool({
 		name: "make",
 		description:
-			`Makes a 3D Printer thing (the printer and its live status) in your session, or in a place (${WORKSPACE_FROM}): ` +
-			`one per project is enough. Answers \`{ workshop }\`; show it with ${OPEN}. ${MAKER_NOTE}`,
+			`Makes a 3D Printers thing (a project's printers) in your session, or in a place (${WORKSPACE_FROM}): one per ` +
+			`project is enough. It starts with the printers this Pi owns. Answers \`{ workshop }\`; show it with ${OPEN}. ` +
+			MAKER_NOTE,
 		parameters: obj({ workspace: opt(WorkspaceId), name: str({ min: 1, max: 200 }) }),
 		structuredOutputSchema: obj({ workshop: WorkshopId }),
 		execute: async ({ workspace, name }, _api, context) =>
@@ -431,33 +459,42 @@ function status() {
 	return defineTool({
 		name: "status",
 		description:
-			`The printer of a 3D Printer thing (${WORKSHOP_FROM}) and its live status: state, job, progress, ` +
-			"temperatures, the filaments loaded in its slots (color, material, percent left), alerts.",
+			`The printers of a 3D Printers thing (${WORKSHOP_FROM}): each one's profile and build volume, and for one this ` +
+			"Pi owns its live status: state, job, progress, temperatures, the filaments loaded in its slots (color, " +
+			"material, percent left), alerts.",
 		parameters: obj({ workshop: WorkshopId }),
-		structuredOutputSchema: obj({ printer: PrinterConfig, status: PrinterStatus }),
+		structuredOutputSchema: obj({ printers: arr(ProjectPrinter) }),
 		replay: "safe",
 		execute: async ({ workshop }, _api, context) =>
 			answered(
 				await chord(async (ctx) => {
 					const ref = await getThingWith(WorkshopKind, workshop, "read", ctx);
-					return { printer: ref.printer.value, status: ref.status.value };
+					return { printers: ref.printers.value };
 				}, context),
 			),
 	});
 }
 
+/** An owned printer of a project, by its name or id (left out: the first owned one). */
+const WhichPrinter = opt(str({ max: 200 }));
+
 function camera() {
 	return defineTool({
 		name: "camera",
 		description:
-			`A picture from the printer's camera of a 3D Printer thing (${WORKSHOP_FROM}), taken now: look at a print ` +
-			"(its first layer, spaghetti, whether the plate is empty). Needs LAN Only Liveview on the printer.",
-		parameters: obj({ workshop: WorkshopId }),
+			`A picture from the camera of a printer this Pi owns (\`printer\`: its name or id, left out the first owned ` +
+			`one) of a 3D Printers thing (${WORKSHOP_FROM}), taken now: look at a print (its first layer, spaghetti, ` +
+			"whether the plate is empty). Needs LAN Only Liveview on the printer.",
+		parameters: obj({ workshop: WorkshopId, printer: WhichPrinter }),
 		structuredOutputSchema: obj({ image: opt(ImagePart), at: num(), problem: str() }),
 		replay: "safe",
-		execute: async ({ workshop }, _api, context) => {
+		execute: async ({ workshop, printer }, _api, context) => {
 			const frame = await chord(
-				async (ctx) => (await getThingWith(WorkshopKind, workshop, "read", ctx)).snapshot({}, ctx),
+				async (ctx) =>
+					(await getThingWith(WorkshopKind, workshop, "read", ctx)).snapshot(
+						printer === undefined ? {} : { printer },
+						ctx,
+					),
 				context,
 			);
 			if (frame.data === "") return answered({ at: 0, problem: frame.problem });
@@ -474,12 +511,18 @@ function camera() {
 function light() {
 	return defineTool({
 		name: "light",
-		description: `Turns the chamber light of the printer of a 3D Printer thing (${WORKSHOP_FROM}) on or off.`,
-		parameters: obj({ workshop: WorkshopId, on: bool() }),
+		description:
+			`Turns the chamber light of a printer this Pi owns (\`printer\`: its name or id, left out the first owned one) ` +
+			`of a 3D Printers thing (${WORKSHOP_FROM}) on or off.`,
+		parameters: obj({ workshop: WorkshopId, printer: WhichPrinter, on: bool() }),
 		structuredOutputSchema: obj({ on: bool() }),
-		execute: async ({ workshop, on }, _api, context) => {
+		execute: async ({ workshop, printer, on }, _api, context) => {
 			await chord(
-				async (ctx) => (await getThingWith(WorkshopKind, workshop, "light", ctx)).setLight({ on }, ctx),
+				async (ctx) =>
+					(await getThingWith(WorkshopKind, workshop, "light", ctx)).setLight(
+						printer === undefined ? { on } : { printer, on },
+						ctx,
+					),
 				context,
 			);
 			return answered({ on });
@@ -487,51 +530,122 @@ function light() {
 	});
 }
 
-/** What a session that can reach a 3D Printer is for, and what the printer has loaded now. */
+function profiles() {
+	return defineTool({
+		name: "profiles",
+		description:
+			`The printer profiles Bambu Studio offers, for add_printer (\`workshop\`: a 3D Printers thing, ${WORKSHOP_FROM}): ` +
+			"each a model with a nozzle (`Bambu Lab A1 0.4 nozzle`), its build volume and its print profiles. `model` " +
+			"narrows them to the models containing it (`A1`).",
+		parameters: obj({ workshop: WorkshopId, model: opt(str({ max: 100 })) }),
+		structuredOutputSchema: obj({ profiles: arr(PrinterProfile) }),
+		replay: "safe",
+		execute: async ({ workshop, model }, _api, context) => {
+			const all = await chord(
+				async (ctx) => (await getThingWith(WorkshopKind, workshop, "read", ctx)).profiles({}, ctx),
+				context,
+			);
+			const wanted = model?.toLowerCase();
+			return answered({
+				profiles: wanted === undefined ? all : all.filter((p) => p.model.toLowerCase().includes(wanted)),
+			});
+		},
+	});
+}
+
+function addPrinter() {
+	return defineTool({
+		name: "add-printer",
+		description:
+			`Adds a printer to a 3D Printers thing (${WORKSHOP_FROM}): one this Pi owns by its \`serial\` (from status of ` +
+			"another project, or found on the network: a new one needs its `host` and, unless Bambu Studio knows it, its " +
+			"`accessCode`), or a printer elsewhere as a profile alone (`machine`, from profiles). `name` is what people " +
+			"call it. Answers its id.",
+		parameters: obj({
+			workshop: WorkshopId,
+			name: opt(str({ max: 200 })),
+			machine: opt(str({ max: 200 })),
+			serial: opt(str({ max: 64 })),
+			host: opt(str({ max: 200 })),
+			accessCode: opt(str({ max: 64 })),
+		}),
+		structuredOutputSchema: obj({ printer: str() }),
+		execute: async ({ workshop, ...args }, _api, context) =>
+			answered({
+				printer: await chord(
+					async (ctx) => (await getThingWith(WorkshopKind, workshop, "edit", ctx)).addPrinter(args, ctx),
+					context,
+				),
+			}),
+	});
+}
+
+function removePrinter() {
+	return defineTool({
+		name: "remove-printer",
+		description: `Removes a printer (\`printer\`: its id) from a 3D Printers thing (${WORKSHOP_FROM}).`,
+		parameters: obj({ workshop: WorkshopId, printer: str() }),
+		structuredOutputSchema: obj({ ok: bool() }),
+		execute: async ({ workshop, printer }, _api, context) => {
+			await chord(
+				async (ctx) =>
+					(await getThingWith(WorkshopKind, workshop, "edit", ctx)).removePrinter({ id: printer }, ctx),
+				context,
+			);
+			return answered({ ok: true });
+		},
+	});
+}
+
+/** The nearest of `things` (its project's, before those of places farther up). */
+function nearestOf<T extends { readonly depth: number }>(things: readonly T[]): T | undefined {
+	return [...things].sort((a, b) => a.depth - b.depth)[0];
+}
+
+/** A printer as the prompt says it. */
+function printerLine(p: ProjectPrinter): string {
+	const volume = p.volume.length === 3 ? ` ${p.volume.join(" x ")} mm` : "";
+	const head = `- ${p.id} "${p.name}" (${p.machine || "no profile"}${volume})`;
+	if (!p.owned) return `${head}: a profile alone (printed elsewhere: no status or filaments).`;
+	const s = p.status;
+	const state =
+		s.link !== "online"
+			? `offline${s.problem ? ` (${s.problem})` : ""}`
+			: `${s.state || "unknown"}${s.job ? `: ${s.job}` : ""}${s.state === "RUNNING" ? ` ${s.percent}%, ${s.remaining} min left` : ""}`;
+	const loaded = s.trays.filter((t) => t.material !== "");
+	const filaments =
+		loaded.length > 0
+			? ` Loaded filaments (prefer these colors): ${loaded
+					.map((t) => `${t.slot} ${t.color} ${t.name || t.material}${t.remain >= 0 ? ` ${t.remain}%` : ""}`)
+					.join("; ")}.`
+			: "";
+	return `${head}: owned, ${state}; light ${s.light ? "on" : "off"}; camera ${s.camera ? "on" : "off"}.${filaments}`;
+}
+
+/** What a session that can reach 3D Printers is for, and the project's printers now. */
 function printerSection(things: readonly HeldThing<typeof WorkshopKind>[]): PromptSection {
 	return {
 		key: "printing",
 		render: () =>
 			safely(() => {
-				if (things.length === 0) return undefined;
-				const { thing, ref } = things[things.length - 1]!;
+				const found = nearestOf(things);
+				if (found === undefined) return undefined;
+				const { thing, ref } = found;
 				const read = withTicks(ref, "read");
 				const lines = [
 					"This place is a 3D printing workshop: people (often a parent and a child) design things with you and print " +
-						"them on their Bambu Lab printer. Each session is one thing being made. Work in 3D Models " +
+						"them on their Bambu Lab printers. Each session is one thing being made. Work in 3D Models " +
 						`(${agentKind(ModelKind.name)}: read \`api("${agentKind(ModelKind.name)}")\` before your first model): make ` +
 						`one, show it beside the conversation with ${OPEN}, give it parameters people tune with sliders, look at it ` +
-						"after every change, slice it when they want to print, open it in Bambu Studio for them to press Print. " +
-						"Keep explanations short and friendly; suggest what to tune. Never send print commands: printing is " +
-						"a person's step in Bambu Studio.",
-					`The printer is the 3D Printer thing ${thing} (${agentKind(WorkshopKind.name)}: status, camera, light).`,
+						"after every change, slice it for the printer they print on when they want to print, open it in Bambu " +
+						"Studio for them to press Print. Keep explanations short and friendly; suggest what to tune. Never send " +
+						"print commands: printing is a person's step in Bambu Studio.",
+					`The project's printers are the 3D Printers thing ${thing} (${agentKind(WorkshopKind.name)}: status, camera, ` +
+						"light, add_printer):",
 				];
-				const printer = read?.printer.value;
-				const status = read?.status.value;
-				if (printer !== undefined && status !== undefined && printer.serial !== "") {
-					const state =
-						status.link !== "online"
-							? `offline${status.problem ? ` (${status.problem})` : ""}`
-							: `${status.state || "unknown"}${status.job ? `: ${status.job}` : ""}${
-									status.state === "RUNNING" ? ` ${status.percent}%, ${status.remaining} min left` : ""
-								}`;
-					lines.push(
-						`${printer.name} (Bambu Lab ${printer.model || "printer"}) is ${state}; light ${status.light ? "on" : "off"}; camera ${status.camera ? "on" : "off"}.`,
-					);
-					const loaded = status.trays.filter((t) => t.material !== "");
-					if (loaded.length > 0) {
-						lines.push(
-							"Loaded filaments (prefer these colors): " +
-								loaded
-									.map(
-										(t) =>
-											`${t.slot} ${t.color} ${t.name || t.material}${t.remain >= 0 ? ` ${t.remain}%` : ""}`,
-									)
-									.join("; ") +
-								".",
-						);
-					}
-				}
+				const printers = read?.printers.value ?? [];
+				if (printers.length === 0) lines.push("- none yet: add one with add_printer.");
+				for (const p of printers) lines.push(printerLine(p));
 				return lines.join("\n");
 			}),
 	};
