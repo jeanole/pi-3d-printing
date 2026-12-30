@@ -21,7 +21,7 @@ import {
 	type PiRoamPrincipal,
 	str,
 } from "@earendil-works/pi-roam/v1";
-import { Camera } from "./camera.ts";
+import { Camera, type CameraSource } from "./camera.ts";
 import {
 	CameraFrame,
 	FoundPrinter,
@@ -185,11 +185,7 @@ class Connection {
 			const before = this.status;
 			this.#set(statusOf(this.#raw, before));
 			if (this.status.nozzleDiameter !== before.nozzleDiameter) void this.#profile();
-			const ipcam = isObject(this.#raw.ipcam) ? this.#raw.ipcam : undefined;
-			const url = text(ipcam?.rtsp_url);
-			this.camera.set(
-				url.startsWith("rtsp") ? url.replace("://", `://bblp:${encodeURIComponent(this.#code)}@`) : "",
-			);
+			this.camera.set(cameraOf(this.#raw, this.saved.host, this.#code));
 		}, 250);
 	}
 
@@ -489,11 +485,23 @@ function statusOf(raw: Record<string, unknown>, before: PrinterStatus): PrinterS
 		light: (Array.isArray(raw.lights_report) ? (raw.lights_report as unknown[]) : []).some(
 			(one) => isObject(one) && one.node === "chamber_light" && one.mode === "on",
 		),
-		camera: text((isObject(raw.ipcam) ? raw.ipcam : {}).rtsp_url).startsWith("rtsp"),
+		camera: cameraOf(raw, "", "") !== undefined,
 		alerts,
 		nozzleDiameter: nozzleOf(raw),
 		updatedAt: Date.now() as PrinterStatus["updatedAt"],
 	};
+}
+
+/** Where the printer's camera is, from its report's `ipcam`: an `rtsp_url` (X1, H2, H3, with LAN Only Liveview
+ * on) is its RTSPS stream; a camera without one (`ipcam_dev` `1`: A1, A1 mini, P1P, P1S) streams JPEG frames on
+ * port 6000. `undefined`: no camera to read. */
+function cameraOf(raw: Record<string, unknown>, host: string, code: string): CameraSource | undefined {
+	const ipcam = isObject(raw.ipcam) ? raw.ipcam : undefined;
+	if (ipcam === undefined) return undefined;
+	const url = text(ipcam.rtsp_url);
+	if (url.startsWith("rtsp")) return { kind: "rtsp", url: url.replace("://", `://bblp:${encodeURIComponent(code)}@`) };
+	if (text(ipcam.ipcam_dev) === "1") return { kind: "jpeg", host, code };
+	return undefined;
 }
 
 /** The nozzle's diameter as the printer reports it (`0.4`), `""` unknown. */
