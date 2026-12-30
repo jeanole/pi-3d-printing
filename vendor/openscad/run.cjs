@@ -19,21 +19,39 @@ const PASSED = ["FONTCONFIG_FILE", "OPENSCAD_FONT_PATH", "OPENSCADPATH"];
 
 // On Windows the build, made for POSIX, takes `C:\Users\…` for a relative path and fails before it starts. It gets
 // the paths without their drive and with forward slashes instead (`/Users/…`), which Node's file system reads on the
-// working directory's drive: the working directory, the arguments that are paths and the variables above (a list of
-// folders separated by `:` as on POSIX). Paths on another drive than the working directory's are not reachable.
+// working directory's drive: the working directory, the arguments that are paths and the variables above (lists of
+// folders separated by `:` as on POSIX). A path on another drive than the working directory's, or a network path
+// (`\\server\share`), is not reachable: OpenSCAD is not started then, and the error says which.
 const windows = process.platform === "win32";
-const posixPath = (p) => (/^[A-Za-z]:[\\/]/.test(p) ? p.slice(2).replace(/\\/g, "/") : p);
+/** The variables that are lists of folders. */
+const LISTS = ["OPENSCADPATH", "OPENSCAD_FONT_PATH"];
+const fail = (message) => {
+	process.stderr.write(`ERROR: ${message}\n`);
+	process.exit(1);
+};
+let posixPath = (p) => p;
 if (windows) {
-	const cwd = process.cwd.bind(process);
-	process.cwd = () => posixPath(cwd());
+	const cwd = process.cwd();
+	const drive = /^[A-Za-z]:/.test(cwd) ? cwd.slice(0, 2).toUpperCase() : "";
+	if (drive === "") fail(`OpenSCAD on Windows runs only in a folder on a drive (C:\\…), not in ${cwd}`);
+	posixPath = (p) => {
+		if (/^[A-Za-z]:[\\/]/.test(p)) {
+			if (p.slice(0, 2).toUpperCase() !== drive) fail(`OpenSCAD on Windows reaches only drive ${drive}, not ${p}`);
+			return p.slice(2).replace(/\\/g, "/");
+		}
+		if (/^\\\\/.test(p)) fail(`OpenSCAD on Windows reaches no network path: ${p}`);
+		return p;
+	};
+	process.cwd = () => posixPath(cwd);
 	process.argv = process.argv.map((arg, i) => (i < 2 ? arg : posixPath(arg)));
 }
 const passed = (name, value) =>
 	windows
 		? value
 				.split(";")
+				.filter(Boolean)
 				.map(posixPath)
-				.join(name === "OPENSCADPATH" ? ":" : ";")
+				.join(LISTS.includes(name) ? ":" : ";")
 		: value;
 const Module = {
 	preRun: [

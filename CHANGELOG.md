@@ -10,7 +10,6 @@
 - A Camera on/off switch beside the light's, each person's own: off, the view fetches no pictures.
 - A printer added by serial and address that doesn't announce itself in time gets its model from the serial's prefix
   and its model's profile, instead of failing with "no printer profile known".
-
 - Several printers, any Bambu Lab model: a project's 3D Printers hold printers this Pi owns (picked from the Pi's,
   or found on the network) and profiles alone for printers elsewhere, each bound to a Bambu Studio printer profile.
   A model picks the printer when slicing: its plate in the 3D view, whether it fits, its profiles and loaded

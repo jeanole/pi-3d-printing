@@ -509,16 +509,20 @@ function statusOf(raw: Record<string, unknown>, before: PrinterStatus): PrinterS
 	};
 }
 
-/** Where the printer's camera is, from its report's `ipcam`: an `rtsp_url` (X1, H2, H3, with LAN Only Liveview
- * on) is its RTSPS stream; a camera without one (`ipcam_dev` `1`: A1, A1 mini, P1P, P1S) streams JPEG frames on
- * port 6000. `undefined`: no camera to read. */
+/** Where the printer's camera is, from its report's `ipcam`. An X1, H2 or H3 reports an `rtsp_url`: its RTSPS
+ * stream with LAN Only Liveview on, `disable` with it off (no camera to read then). An A1, A1 mini, P1P or P1S reports
+ * a camera (`ipcam_dev` `1`) and no `rtsp_url` at all: it streams JPEG frames on port 6000. `undefined`: no
+ * camera to read. */
 function cameraOf(raw: Record<string, unknown>, host: string, code: string): CameraSource | undefined {
 	const ipcam = isObject(raw.ipcam) ? raw.ipcam : undefined;
 	if (ipcam === undefined) return undefined;
-	const url = text(ipcam.rtsp_url);
-	if (url.startsWith("rtsp")) return { kind: "rtsp", url: url.replace("://", `://bblp:${encodeURIComponent(code)}@`) };
-	if (text(ipcam.ipcam_dev) === "1") return { kind: "jpeg", host, code };
-	return undefined;
+	if ("rtsp_url" in ipcam) {
+		const url = text(ipcam.rtsp_url);
+		return url.startsWith("rtsp")
+			? { kind: "rtsp", url: url.replace("://", `://bblp:${encodeURIComponent(code)}@`) }
+			: undefined;
+	}
+	return text(ipcam.ipcam_dev) === "1" ? { kind: "jpeg", host, code } : undefined;
 }
 
 /** The nozzle's diameter as the printer reports it (`0.4`), `""` unknown. */

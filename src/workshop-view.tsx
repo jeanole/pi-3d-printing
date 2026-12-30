@@ -184,7 +184,7 @@ function PrinterCard({ held, printer }: { readonly held: Held; readonly printer:
 					))}
 				</ul>
 			) : null}
-			<ErrorLine text={refresh.error ?? lightAction.error} />
+			<ErrorLine text={refresh.error ?? lightAction.error ?? cameraAction.error} />
 		</section>
 	);
 }

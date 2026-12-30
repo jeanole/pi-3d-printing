@@ -210,9 +210,14 @@ function cubeStl(): Buffer {
 /** Runs Bambu Studio's command line; answers its output. */
 function studio(args: readonly string[], timeoutMs: number): Promise<string> {
 	return new Promise((done) => {
-		execFile(STUDIO, args, { timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 }, (error, stdout, stderr) => {
-			done(`${stdout ?? ""}${stderr ?? ""}${error && !stdout && !stderr ? error.message : ""}`);
-		});
+		execFile(
+			STUDIO,
+			args,
+			{ timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024, windowsHide: true },
+			(error, stdout, stderr) => {
+				done(`${stdout ?? ""}${stderr ?? ""}${error && !stdout && !stderr ? error.message : ""}`);
+			},
+		);
 	});
 }
 

@@ -54,7 +54,13 @@ function mac(): Platform {
 		studio: `${app}/Contents/MacOS/BambuStudio`,
 		profiles: `${app}/Contents/Resources/profiles/BBL`,
 		studioConf: path.join(home, "Library", "Application Support", "BambuStudio", "BambuStudio.conf"),
-		fonts: ["/System/Library/Fonts", "/Library/Fonts", path.join(home, "Library", "Fonts")],
+		fonts: [
+			"/System/Library/Fonts",
+			"/Library/Fonts",
+			path.join(home, "Library", "Fonts"),
+			"/usr/local/share/fonts",
+			path.join(home, ".local", "share", "fonts"),
+		],
 		bin: ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"],
 		openInStudio: (project) => run("open", ["-a", "BambuStudio", project]),
 	};

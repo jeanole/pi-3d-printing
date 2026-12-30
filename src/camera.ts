@@ -16,7 +16,11 @@ export type CameraSource =
 
 const JPEG_PORT = 6000;
 /** The largest frame the JPEG stream may announce; anything bigger means the stream is out of step. */
-const MAX_FRAME = 8 * 1024 * 1024;
+const MAX_FRAME = 4 * 1024 * 1024;
+/** How long the JPEG stream may stay quiet before it counts as dropped (the printer left the network). */
+const QUIET_MS = 10_000;
+/** How long to wait before connecting again after a stream ended without a picture. */
+const RETRY_MS = 5_000;
 
 /** A running camera stream: stopped with `stop`. */
 type Running = { stop(): void };
@@ -24,16 +28,27 @@ type Running = { stop(): void };
 const IDLE_MS = 20_000;
 /** How long a stream may run without a frame before the camera says the printer sends no video. */
 const SILENT_MS = 15_000;
-const SILENT =
-	"The printer accepts the camera stream but sends no video. Turn LAN Only Liveview off and on on its screen, " +
-	"or restart it after the print";
+const SILENT: Record<CameraSource["kind"], string> = {
+	rtsp:
+		"The printer accepts the camera stream but sends no video. Turn LAN Only Liveview off and on on its screen, " +
+		"or restart it after the print",
+	jpeg: "The printer accepts the camera connection but sends no pictures. Restart it after the print",
+};
+const REFUSED = "The printer closed the camera connection without a picture: check its access code";
 
 export type Frame = { readonly jpeg: Buffer; readonly at: number };
+
+const isJpeg = (b: Buffer) =>
+	b.length >= 4 && b[0] === 0xff && b[1] === 0xd8 && b[b.length - 2] === 0xff && b[b.length - 1] === 0xd9;
 
 export class Camera {
 	#source: CameraSource | undefined;
 	#key = "";
 	#process: Running | undefined;
+	#started = 0;
+	#silent: ReturnType<typeof setTimeout> | undefined;
+	/** No new stream before this time (after one ended without a picture). */
+	#retryAt = 0;
 	#frame: Frame | undefined;
 	#asked = 0;
 	#idle: ReturnType<typeof setInterval> | undefined;
@@ -46,6 +61,8 @@ export class Camera {
 		if (key === this.#key) return;
 		this.#key = key;
 		this.#source = source;
+		this.#retryAt = 0;
+		this.#problem = "";
 		this.stop();
 	}
 
@@ -59,6 +76,7 @@ export class Camera {
 		if (this.#source === undefined) return undefined;
 		this.#start();
 		if (this.#frame !== undefined && this.#frame.at > newerThan) return this.#frame;
+		if (this.#process === undefined) return this.#frame;
 		return new Promise((resolve) => {
 			const timer = setTimeout(() => {
 				this.#waiting = this.#waiting.filter((one) => one !== done);
@@ -73,29 +91,48 @@ export class Camera {
 	}
 
 	#start(): void {
-		if (this.#process !== undefined || this.#source === undefined) return;
-		this.#problem = "";
+		const source = this.#source;
+		if (this.#process !== undefined || source === undefined || Date.now() < this.#retryAt) return;
 		const started = Date.now();
-		const running = this.#source.kind === "rtsp" ? this.#rtsp(this.#source.url) : this.#jpeg(this.#source);
+		this.#started = started;
+		const running = source.kind === "rtsp" ? this.#rtsp(source.url) : this.#jpeg(source);
 		this.#process = running;
-		const silent = setTimeout(() => {
+		clearTimeout(this.#silent);
+		this.#silent = setTimeout(() => {
 			if (this.#process === running && (this.#frame === undefined || this.#frame.at < started))
-				this.#problem = SILENT;
+				this.#problem = SILENT[source.kind];
 		}, SILENT_MS);
-		silent.unref?.();
+		this.#silent.unref?.();
 		this.#idle ??= setInterval(() => {
 			if (Date.now() - this.#asked > IDLE_MS) this.stop();
 		}, 5_000);
 	}
 
 	/** A new frame: kept, and handed to those waiting for one. */
-	#got(jpeg: Buffer): void {
+	#got(running: Running, jpeg: Buffer): void {
+		if (this.#process !== running) return;
 		const frame = { jpeg, at: Date.now() };
 		this.#frame = frame;
 		this.#problem = "";
+		this.#answer();
+	}
+
+	/** Hands the newest frame to those waiting. */
+	#answer(): void {
 		const waiting = this.#waiting;
 		this.#waiting = [];
-		for (const done of waiting) done(frame);
+		for (const done of waiting) done(this.#frame);
+	}
+
+	/** Stream `running` ended (`problem`: why, `""` unknown); one that gave no picture is not tried again at once. */
+	#ended(running: Running, problem: string): void {
+		if (this.#process !== running) return;
+		this.#process = undefined;
+		clearTimeout(this.#silent);
+		const pictured = this.#frame !== undefined && this.#frame.at >= this.#started;
+		if (problem !== "") this.#problem = problem;
+		if (!pictured) this.#retryAt = Date.now() + RETRY_MS;
+		this.#answer();
 	}
 
 	/** The RTSPS stream, read by ffmpeg. */
@@ -122,7 +159,7 @@ export class Camera {
 				"mjpeg",
 				"-",
 			],
-			{ env: programEnv(), stdio: ["ignore", "pipe", "pipe"] },
+			{ env: programEnv(), stdio: ["ignore", "pipe", "pipe"], windowsHide: true },
 		);
 		const running: Running = { stop: () => child.kill("SIGKILL") };
 		let buffer = Buffer.alloc(0);
@@ -141,20 +178,15 @@ export class Camera {
 				}
 				const jpeg = Buffer.from(buffer.subarray(start, end + 2));
 				buffer = buffer.subarray(end + 2);
-				this.#got(jpeg);
+				this.#got(running, jpeg);
 			}
 		});
 		let errors = "";
 		child.stderr?.on("data", (data: Buffer) => {
 			errors = (errors + data.toString("utf8")).slice(-2000);
 		});
-		child.on("error", (error) => {
-			this.#problem = error.message;
-		});
-		child.on("exit", () => {
-			if (this.#process === running) this.#process = undefined;
-			if (errors !== "") this.#problem = errors.replaceAll(url, "<camera>").trim().split("\n").pop() ?? "";
-		});
+		child.on("error", (error) => this.#ended(running, error.message));
+		child.on("exit", () => this.#ended(running, errors.replaceAll(url, "<camera>").trim().split("\n").pop() ?? ""));
 		return running;
 	}
 
@@ -169,28 +201,48 @@ export class Camera {
 		const socket = tls.connect({ host: source.host, port: JPEG_PORT, rejectUnauthorized: false }, () =>
 			socket.write(login),
 		);
+		let problem = "";
+		const fail = (why: string) => {
+			problem = why;
+			socket.destroy();
+		};
 		const running: Running = { stop: () => socket.destroy() };
-		let buffer = Buffer.alloc(0);
+		socket.setTimeout(QUIET_MS, () => fail("The camera stopped sending pictures"));
+		// The data so far, kept as chunks and joined only when a header or a whole frame is there.
+		let chunks: Buffer[] = [];
+		let length = 0;
+		let size: number | undefined;
+		const joined = () => {
+			if (chunks.length > 1) chunks = [Buffer.concat(chunks, length)];
+			return chunks[0] ?? Buffer.alloc(0);
+		};
 		socket.on("data", (data: Buffer) => {
-			buffer = Buffer.concat([buffer, data]);
-			while (buffer.length >= 16) {
-				const size = buffer.readUInt32LE(0);
-				if (size === 0 || size > MAX_FRAME) {
-					this.#problem = "the camera sent a frame that is no picture";
-					socket.destroy();
-					return;
+			chunks.push(data);
+			length += data.length;
+			for (;;) {
+				if (size === undefined) {
+					if (length < 16) return;
+					size = joined().readUInt32LE(0);
+					if (size === 0 || size > MAX_FRAME) return fail("The camera sent a frame that is no picture");
 				}
-				if (buffer.length < 16 + size) return;
-				const jpeg = Buffer.from(buffer.subarray(16, 16 + size));
-				buffer = buffer.subarray(16 + size);
-				if (jpeg[0] === 0xff && jpeg[1] === 0xd8) this.#got(jpeg);
+				if (length < 16 + size) return;
+				const all = joined();
+				const jpeg = Buffer.from(all.subarray(16, 16 + size));
+				const rest = all.subarray(16 + size);
+				chunks = rest.length > 0 ? [rest] : [];
+				length = rest.length;
+				size = undefined;
+				// A frame that is no JPEG means the stream is out of step: connect again.
+				if (!isJpeg(jpeg)) return fail("The camera sent a frame that is no picture");
+				this.#got(running, jpeg);
 			}
 		});
 		socket.on("error", (error: Error) => {
-			this.#problem = `camera: ${error.message}`;
+			problem ||= `camera: ${error.message}`;
 		});
 		socket.on("close", () => {
-			if (this.#process === running) this.#process = undefined;
+			const pictured = this.#frame !== undefined && this.#frame.at >= this.#started;
+			this.#ended(running, problem || (pictured ? "" : REFUSED));
 		});
 		return running;
 	}
@@ -198,10 +250,9 @@ export class Camera {
 	stop(): void {
 		if (this.#idle !== undefined) clearInterval(this.#idle);
 		this.#idle = undefined;
+		clearTimeout(this.#silent);
 		this.#process?.stop();
 		this.#process = undefined;
-		const waiting = this.#waiting;
-		this.#waiting = [];
-		for (const done of waiting) done(this.#frame);
+		this.#answer();
 	}
 }

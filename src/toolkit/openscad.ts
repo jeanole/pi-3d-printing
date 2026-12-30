@@ -86,7 +86,7 @@ export async function runOpenscad(
 		execFile(
 			process.execPath,
 			[pluginFile("vendor/openscad/run.cjs"), ...args],
-			{ cwd, env, timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 },
+			{ cwd, env, timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024, windowsHide: true },
 			(error, stdout, stderr) => {
 				const timedOut = error && "killed" in error && error.killed && !error.code;
 				if (timedOut) {

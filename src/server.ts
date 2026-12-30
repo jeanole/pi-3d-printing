@@ -225,7 +225,9 @@ export default defineFacet((host, self) => {
 						const profile =
 							machine ||
 							mine.config.machine ||
-							(mine.config.model !== "" ? ((await machineFor(mine.config.model))?.machine ?? "") : "");
+							(mine.config.model !== ""
+								? ((await machineFor(mine.config.model).catch(() => undefined))?.machine ?? "")
+								: "");
 						if (profile === "")
 							throw invalid("args", `printing: no printer profile known for a ${mine.config.model}: name one`);
 						entry = {

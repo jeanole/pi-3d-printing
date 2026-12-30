@@ -31,7 +31,7 @@ printers, and see the live status of the printers this Pi owns.
 - **3D Printers** (`mitsuhiko.printing.workshop`): put one in a project. It holds the project's printers, each bound
   to a Bambu Studio printer profile (any Bambu Lab model and nozzle: A1 mini, P1S, X1C, H2D, H3C, …):
   - **Printers this Pi owns**, with their live status: the job, progress, temperatures, the camera (each person
-    switches it on or off for themselves), and the loaded filaments. They belong to the Pi: each project picks from them (or from the printers answering on the network),
+    switches all the printers' cameras on or off for themselves), and the loaded filaments. They belong to the Pi: each project picks from them (or from the printers answering on the network),
     so one printer can serve several projects. The plugin reads a printer's LAN access code from Bambu Studio's
     settings on this computer, or takes a typed one. On first use it finds the first printer Bambu Studio knows.
   - **Profiles alone**, for a printer elsewhere (a friend's, the library's): slice for it, print it there.
@@ -108,8 +108,9 @@ A model's source can ask for more than one painted mesh with `echo()` lines the 
   `~/.local/share/pi-3d-printing/printers.json` (the first version's `printer.json` is read once).
 - What differs by operating system (where Bambu Studio and its settings are, fonts, how to open a project) is in
   `src/platform.ts`, which recognizes the system once. On Windows OpenSCAD's WebAssembly build, made for POSIX, gets
-  its paths without the drive and with forward slashes (`vendor/openscad/run.cjs`), so model files on another drive
-  than the plugin's data folder are not reachable.
+  its paths without the drive and with forward slashes (`vendor/openscad/run.cjs`): it reaches only the drive of the
+  model's folder (`~/.local/share/pi-3d-printing`), so the temporary folder (`TEMP`), the plugin and an included
+  file must be on that drive too; otherwise rendering fails and says which path it can't reach.
 - Printer status comes from the printer's local MQTT (port 8883), read only. In cloud mode the printer accepts no
   control commands from here, so printing happens in Bambu Studio.
 
