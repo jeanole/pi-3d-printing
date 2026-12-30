@@ -6,7 +6,6 @@
 // Renders of one model run one at a time; a render asked for while one runs waits for it and then runs once for every
 // caller that waited, with the source and values as they are then.
 
-import { execFile } from "node:child_process";
 import { copyFile, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
@@ -45,6 +44,7 @@ import {
 import { changeLineup, LineupValue, ProjectPrinters, pick, projectPrinters, serveProjectPrinters } from "./lineup.ts";
 import { ensureDir, modelDir } from "./paths.ts";
 import { sendPin } from "./pin-send.ts";
+import { PLATFORM } from "./platform.ts";
 import { printingPlugin } from "./plugin.ts";
 import { Printers, servePrinters } from "./printer.ts";
 import {
@@ -647,9 +647,7 @@ export default defineFacet((host, self) => {
 				}),
 				openInStudio: async (_args, ctx) => {
 					const project = await studioProject(ctx);
-					await new Promise<void>((resolve, reject) =>
-						execFile("open", ["-a", "BambuStudio", project], (error) => (error ? reject(error) : resolve())),
-					);
+					await PLATFORM.openInStudio(project);
 					return null;
 				},
 			};

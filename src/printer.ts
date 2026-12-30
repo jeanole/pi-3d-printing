@@ -9,7 +9,6 @@
 
 import dgram from "node:dgram";
 import { readFile, rename, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
 import path from "node:path";
 import {
 	arr,
@@ -33,6 +32,7 @@ import {
 } from "./contract.ts";
 import { MqttClient } from "./mqtt.ts";
 import { DATA_DIR, ensureDir } from "./paths.ts";
+import { PLATFORM } from "./platform.ts";
 import { printingPlugin } from "./plugin.ts";
 import { machineFor } from "./toolkit/index.ts";
 
@@ -58,7 +58,7 @@ type Saved = { host: string; serial: string; name: string; model: string; access
 const SAVED = path.join(DATA_DIR, "printers.json");
 /** Where the one printer of the plugin's first version was kept. */
 const LEGACY = path.join(DATA_DIR, "printer.json");
-const STUDIO_CONF = path.join(homedir(), "Library", "Application Support", "BambuStudio", "BambuStudio.conf");
+const STUDIO_CONF = PLATFORM.studioConf;
 
 export const OFFLINE: PrinterStatus = {
 	link: "offline",

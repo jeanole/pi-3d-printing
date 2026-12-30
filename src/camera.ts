@@ -3,6 +3,7 @@
 // while someone asks for frames: it stops after `IDLE_MS` without a request.
 
 import { type ChildProcess, spawn } from "node:child_process";
+import { programEnv } from "./platform.ts";
 
 const IDLE_MS = 20_000;
 /** How long a stream may run without a frame before the camera says the printer sends no video. */
@@ -10,7 +11,6 @@ const SILENT_MS = 15_000;
 const SILENT =
 	"The printer accepts the camera stream but sends no video. Turn LAN Only Liveview off and on on its screen, " +
 	"or restart it after the print";
-const PATH = [process.env.PATH ?? "", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"].join(":");
 
 export type Frame = { readonly jpeg: Buffer; readonly at: number };
 
@@ -78,7 +78,7 @@ export class Camera {
 				"mjpeg",
 				"-",
 			],
-			{ env: { ...process.env, PATH }, stdio: ["ignore", "pipe", "pipe"] },
+			{ env: programEnv(), stdio: ["ignore", "pipe", "pipe"] },
 		);
 		this.#process = child;
 		const started = Date.now();

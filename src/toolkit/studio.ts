@@ -6,12 +6,13 @@ import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { PLATFORM } from "../platform.ts";
 import { hexToRgb, MAX_FILAMENTS } from "./mesh.ts";
 import { indexProfiles, type Machine, machineNamed, type Profile, resolve } from "./profiles.ts";
 import { writeAtomic } from "./project.ts";
 import { readZip, writeZip } from "./zip.ts";
 
-const STUDIO = process.env.PRINTING_STUDIO ?? "/Applications/BambuStudio.app/Contents/MacOS/BambuStudio";
+const STUDIO = PLATFORM.studio;
 const BED = "Textured PEI Plate";
 
 /** What to slice for: a machine profile and a print profile of Bambu Studio's (`""`: the machine's default). */
