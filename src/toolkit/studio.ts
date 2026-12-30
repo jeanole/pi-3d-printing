@@ -75,7 +75,12 @@ function filamentsFor(index: Map<string, Profile>, machine: string): Promise<str
 	return found;
 }
 
-/** The loaded tray nearest in color (its material's profile for `machine`), or the machine's default filament. */
+/** Colors nearer than this count as the same filament color. */
+const NEAR = 120;
+
+/** The loaded tray nearest in color (its material's profile for `machine`). When none is near in color but every
+ * loaded tray holds the same filament (one spool, or an AMS of one material), the nearest of them: the color prints
+ * in that filament whatever spool is changed in. Else the machine's default filament. */
 async function pickFilament(
 	index: Map<string, Profile>,
 	machine: Machine,
@@ -88,7 +93,9 @@ async function pickFilament(
 		const d = colorDistance(color, t.color);
 		if (!best || d < best.d) best = { d, t };
 	}
-	if (best && best.d < 120) {
+	const loaded = new Set(trays.filter((t) => t.color).map((t) => t.profile ?? ""));
+	const oneFilament = loaded.size === 1 && !loaded.has("");
+	if (best && (best.d < NEAR || oneFilament)) {
 		const t = best.t;
 		let profile: string | null = null;
 		if (t.profile) {
@@ -158,6 +165,24 @@ function towerOnBed(settings: Record<string, unknown>, machine: Machine): void {
 		const value = settings[key];
 		if (Array.isArray(value)) settings[key] = value.map((v) => place(v, axis));
 	}
+}
+
+/** A warning for each color of the model no loaded filament has: what it prints with instead (none for a printer
+ * not known). */
+function colorWarnings(chosen: readonly Chosen[], trays: readonly Tray[]): string[] {
+	if (!trays.some((t) => t.color)) return [];
+	const out: string[] = [];
+	for (const c of chosen) {
+		if (c.grams === 0) continue;
+		if (c.trayColor === null)
+			out.push(`No loaded filament has the model's color ${c.color}: it is sliced with ${c.profile}`);
+		else if (colorDistance(c.color, c.trayColor) >= NEAR)
+			out.push(
+				`No loaded filament has the model's color ${c.color}: it prints with the loaded ${c.trayColor} ` +
+					`${String(c.material ?? "")} (${String(c.slot ?? "")}) unless you change the spool`.replace("  ", " "),
+			);
+	}
+	return out;
 }
 
 /** A warning when the model has more colors than the printer has filaments loaded (none for a printer not known). */
@@ -401,6 +426,10 @@ export async function slice(project: string, out: string, target: Target, trays:
 		filaments: used.length ? used : chosen,
 		project: ready,
 		gcode3mf: path.join(sliced, "sliced.gcode.3mf"),
-		warnings: [...slotWarning(chosen, trays), ...(log.match(/\[warning\][^\n]*/gi) ?? []).slice(0, 10)],
+		warnings: [
+			...slotWarning(chosen, trays),
+			...colorWarnings(chosen, trays),
+			...(log.match(/\[warning\][^\n]*/gi) ?? []).slice(0, 10),
+		],
 	};
 }
