@@ -109,8 +109,9 @@ A model's source can ask for more than one painted mesh with `echo()` lines the 
 - What differs by operating system (where Bambu Studio and its settings are, fonts, how to open a project) is in
   `src/platform.ts`, which recognizes the system once. On Windows OpenSCAD's WebAssembly build, made for POSIX, gets
   its paths without the drive and with forward slashes (`vendor/openscad/run.cjs`): it reaches only the drive of the
-  model's folder (`~/.local/share/pi-3d-printing`), so the temporary folder (`TEMP`), the plugin and an included
-  file must be on that drive too; otherwise rendering fails and says which path it can't reach.
+  folder it runs in (a model's folder in `~/.local/share/pi-3d-printing`, or an imported file's), so the temporary
+  folder (`TEMP`), the plugin and an included file must be on that drive too; otherwise rendering fails and says
+  which path it can't reach. Library folders on another drive are left out with a warning.
 - Printer status comes from the printer's local MQTT (port 8883), read only. In cloud mode the printer accepts no
   control commands from here, so printing happens in Bambu Studio.
 

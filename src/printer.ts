@@ -199,9 +199,9 @@ class Connection {
 			this.#flush = undefined;
 			if (this.#ended) return;
 			const before = this.status;
-			this.#set(statusOf(this.#raw, before));
+			this.#set(statusOf(this.#raw, before, this.saved.model));
 			if (this.status.nozzleDiameter !== before.nozzleDiameter) void this.#profile();
-			this.camera.set(cameraOf(this.#raw, this.saved.host, this.#code));
+			this.camera.set(cameraOf(this.#raw, this.saved.model, this.saved.host, this.#code));
 		}, 250);
 	}
 
@@ -459,7 +459,7 @@ function text(value: unknown): string {
 }
 
 /** The status people see, from the printer's merged report. */
-function statusOf(raw: Record<string, unknown>, before: PrinterStatus): PrinterStatus {
+function statusOf(raw: Record<string, unknown>, before: PrinterStatus, model: string): PrinterStatus {
 	const trays: Tray[] = [];
 	const ams = isObject(raw.ams) ? raw.ams : undefined;
 	const units = Array.isArray(ams?.ams) ? (ams.ams as unknown[]) : [];
@@ -502,27 +502,32 @@ function statusOf(raw: Record<string, unknown>, before: PrinterStatus): PrinterS
 		light: (Array.isArray(raw.lights_report) ? (raw.lights_report as unknown[]) : []).some(
 			(one) => isObject(one) && one.node === "chamber_light" && one.mode === "on",
 		),
-		camera: cameraOf(raw, "", "") !== undefined,
+		camera: cameraOf(raw, model, "", "") !== undefined,
 		alerts,
 		nozzleDiameter: nozzleOf(raw),
 		updatedAt: Date.now() as PrinterStatus["updatedAt"],
 	};
 }
 
-/** Where the printer's camera is, from its report's `ipcam`. An X1, H2 or H3 reports an `rtsp_url`: its RTSPS
- * stream with LAN Only Liveview on, `disable` with it off (no camera to read then). An A1, A1 mini, P1P or P1S reports
- * a camera (`ipcam_dev` `1`) and no `rtsp_url` at all: it streams JPEG frames on port 6000. `undefined`: no
- * camera to read. */
-function cameraOf(raw: Record<string, unknown>, host: string, code: string): CameraSource | undefined {
+/** The models whose camera sends JPEG frames on port 6000 (they have no RTSPS stream). */
+const JPEG_CAMERAS = new Set(["A1", "A1 mini", "P1P", "P1S"]);
+
+/** Where the printer's camera is, from its `model` and its report's `ipcam` (`undefined`: no camera to read). An A1,
+ * A1 mini, P1P or P1S streams JPEG frames on port 6000 once it reports a camera (`ipcam_dev` `1`). Any other
+ * reports an `rtsp_url`: its RTSPS stream with LAN Only Liveview on, `disable` with it off. A printer of a model
+ * unknown here that reports a camera and no `rtsp_url` at all is taken for a JPEG one. */
+function cameraOf(raw: Record<string, unknown>, model: string, host: string, code: string): CameraSource | undefined {
 	const ipcam = isObject(raw.ipcam) ? raw.ipcam : undefined;
 	if (ipcam === undefined) return undefined;
+	const hasCamera = text(ipcam.ipcam_dev) === "1";
+	if (JPEG_CAMERAS.has(model)) return hasCamera ? { kind: "jpeg", host, code } : undefined;
 	if ("rtsp_url" in ipcam) {
 		const url = text(ipcam.rtsp_url);
 		return url.startsWith("rtsp")
 			? { kind: "rtsp", url: url.replace("://", `://bblp:${encodeURIComponent(code)}@`) }
 			: undefined;
 	}
-	return text(ipcam.ipcam_dev) === "1" ? { kind: "jpeg", host, code } : undefined;
+	return hasCamera && model === "" ? { kind: "jpeg", host, code } : undefined;
 }
 
 /** The nozzle's diameter as the printer reports it (`0.4`), `""` unknown. */

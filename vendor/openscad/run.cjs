@@ -21,7 +21,8 @@ const PASSED = ["FONTCONFIG_FILE", "OPENSCAD_FONT_PATH", "OPENSCADPATH"];
 // the paths without their drive and with forward slashes instead (`/Users/…`), which Node's file system reads on the
 // working directory's drive: the working directory, the arguments that are paths and the variables above (lists of
 // folders separated by `:` as on POSIX). A path on another drive than the working directory's, or a network path
-// (`\\server\share`), is not reachable: OpenSCAD is not started then, and the error says which.
+// (`\\server\share`), is not reachable: given as an argument (or the font settings), OpenSCAD is not started and the
+// error says which; in a list of folders it is left out with a warning.
 const windows = process.platform === "win32";
 /** The variables that are lists of folders. */
 const LISTS = ["OPENSCADPATH", "OPENSCAD_FONT_PATH"];
@@ -30,17 +31,22 @@ const fail = (message) => {
 	process.exit(1);
 };
 let posixPath = (p) => p;
+let unreachable = (_p) => "";
 if (windows) {
 	const cwd = process.cwd();
 	const drive = /^[A-Za-z]:/.test(cwd) ? cwd.slice(0, 2).toUpperCase() : "";
 	if (drive === "") fail(`OpenSCAD on Windows runs only in a folder on a drive (C:\\…), not in ${cwd}`);
+	/** Why OpenSCAD can't reach path `p`, `""`: it can. */
+	unreachable = (p) => {
+		if (/^[A-Za-z]:[\\/]/.test(p) && p.slice(0, 2).toUpperCase() !== drive)
+			return `OpenSCAD on Windows reaches only drive ${drive}, not ${p}`;
+		if (/^(\\\\|\/\/)/.test(p)) return `OpenSCAD on Windows reaches no network path: ${p}`;
+		return "";
+	};
 	posixPath = (p) => {
-		if (/^[A-Za-z]:[\\/]/.test(p)) {
-			if (p.slice(0, 2).toUpperCase() !== drive) fail(`OpenSCAD on Windows reaches only drive ${drive}, not ${p}`);
-			return p.slice(2).replace(/\\/g, "/");
-		}
-		if (/^\\\\/.test(p)) fail(`OpenSCAD on Windows reaches no network path: ${p}`);
-		return p;
+		const why = unreachable(p);
+		if (why !== "") fail(why);
+		return /^[A-Za-z]:[\\/]/.test(p) ? p.slice(2).replace(/\\/g, "/") : p;
 	};
 	process.cwd = () => posixPath(cwd);
 	process.argv = process.argv.map((arg, i) => (i < 2 ? arg : posixPath(arg)));
@@ -50,6 +56,11 @@ const passed = (name, value) =>
 		? value
 				.split(";")
 				.filter(Boolean)
+				.filter((p) => {
+					const why = LISTS.includes(name) ? unreachable(p) : "";
+					if (why !== "") process.stderr.write(`WARNING: ${name}: ${why}\n`);
+					return why === "";
+				})
 				.map(posixPath)
 				.join(LISTS.includes(name) ? ":" : ";")
 		: value;

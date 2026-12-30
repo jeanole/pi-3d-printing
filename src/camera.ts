@@ -18,7 +18,7 @@ const JPEG_PORT = 6000;
 /** The largest frame the JPEG stream may announce; anything bigger means the stream is out of step. */
 const MAX_FRAME = 4 * 1024 * 1024;
 /** How long the JPEG stream may stay quiet before it counts as dropped (the printer left the network). */
-const QUIET_MS = 10_000;
+const QUIET_MS = 20_000;
 /** How long to wait before connecting again after a stream ended without a picture. */
 const RETRY_MS = 5_000;
 
@@ -53,7 +53,8 @@ export class Camera {
 	#asked = 0;
 	#idle: ReturnType<typeof setInterval> | undefined;
 	#problem = "";
-	#waiting: ((frame: Frame | undefined) => void)[] = [];
+	/** The requests waiting for a frame: each answered with the newest frame if it is newer than theirs. */
+	#waiting: { readonly newerThan: number; readonly done: (frame: Frame | undefined) => void }[] = [];
 
 	/** Where the camera is; `undefined` while the printer streams none. */
 	set(source: CameraSource | undefined): void {
@@ -70,23 +71,27 @@ export class Camera {
 		return this.#problem;
 	}
 
-	/** The newest frame (starting the stream when it isn't running), waiting up to `waitMs` for a first or newer one. */
+	/** The newest frame if it is newer than `newerThan` (starting the stream when it isn't running), waiting up to
+	 * `waitMs` for one; `undefined`: none (`problem` says why, if it knows). */
 	async frame(newerThan: number, waitMs = 8_000): Promise<Frame | undefined> {
 		this.#asked = Date.now();
 		if (this.#source === undefined) return undefined;
 		this.#start();
-		if (this.#frame !== undefined && this.#frame.at > newerThan) return this.#frame;
-		if (this.#process === undefined) return this.#frame;
+		const newer = () => (this.#frame !== undefined && this.#frame.at > newerThan ? this.#frame : undefined);
+		if (newer() !== undefined || this.#process === undefined) return newer();
 		return new Promise((resolve) => {
 			const timer = setTimeout(() => {
-				this.#waiting = this.#waiting.filter((one) => one !== done);
-				resolve(this.#frame);
+				this.#waiting = this.#waiting.filter((one) => one !== waiting);
+				resolve(newer());
 			}, waitMs);
-			const done = (frame: Frame | undefined) => {
-				clearTimeout(timer);
-				resolve(frame);
+			const waiting = {
+				newerThan,
+				done: (frame: Frame | undefined) => {
+					clearTimeout(timer);
+					resolve(frame);
+				},
 			};
-			this.#waiting.push(done);
+			this.#waiting.push(waiting);
 		});
 	}
 
@@ -117,11 +122,12 @@ export class Camera {
 		this.#answer();
 	}
 
-	/** Hands the newest frame to those waiting. */
+	/** Answers those waiting: with the newest frame if it is newer than theirs, else with none. */
 	#answer(): void {
 		const waiting = this.#waiting;
 		this.#waiting = [];
-		for (const done of waiting) done(this.#frame);
+		const frame = this.#frame;
+		for (const one of waiting) one.done(frame !== undefined && frame.at > one.newerThan ? frame : undefined);
 	}
 
 	/** Stream `running` ended (`problem`: why, `""` unknown); one that gave no picture is not tried again at once. */
